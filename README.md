@@ -1,6 +1,6 @@
-# VaultSearch PDF + Voice — v0.3
+# VaultSearch PDF + Voice — v0.4
 
-A functional, private local enterprise knowledge application, extending the tested VaultSearch v0.1 retrieval engine. No Groq, OpenAI, Ollama, hosted AI model, pretrained transformer, or cloud inference. Every answer is a deterministic extraction from an approved, locally indexed source. This is a retrieval engine, not a generative LLM/RAG chatbot.
+A functional, private local enterprise knowledge application, extending the tested VaultSearch v0.1 retrieval engine. No Groq, OpenAI, Ollama, generative LLM or cloud inference. An optional, locally installed non-generative embedding encoder can improve retrieval. Every answer is a deterministic extraction from an approved, locally indexed source. This is a retrieval engine, not a generative LLM/RAG chatbot.
 
 ## Start on Windows
 
@@ -134,3 +134,8 @@ Run this only when the server is stopped. Startup reconciles active SQL chunks w
 Voice recognition uses the included English US Vosk model, not a generative LLM. For an optional alternate language, download an approved compatible Vosk model from https://alphacephei.com/vosk/models, extract it offline, and set VAULT_VOSK_MODEL to its folder before starting the server. Recognition quality differs by accent and language; Windows output language depends on installed local voices. No browser Web Speech API is used, and raw recording audio is not saved by the app.
 
 The 30 automated tests include real PDF search with a stored Qdrant vector, source selection, deletion and reconciliation, real local spoken WAV generation, real Vosk transcription of a synthetic recording, voice authentication, and malformed audio validation. The scanned PDF OCR path was separately checked with a synthetic image-only PDF. All v0.2 permissions tests ran again. The application is still a local development release; production isolation, approved source data and security review are required.
+
+
+## v0.4 — local semantic search and smart PDF intelligence
+
+Optional semantic search setup, page/table/row citations, extractive document analysis, source highlights and side-by-side document comparison are described in [the v0.4 feature guide](docs/SEMANTIC_AND_PDF.md). This feature branch does not deploy or replace the existing hosted version.

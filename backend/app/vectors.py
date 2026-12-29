@@ -6,8 +6,10 @@ from math import sqrt,log1p
 import hashlib,re,threading
 from qdrant_client import QdrantClient,models
 from .database import connect
+from . import semantic
 
 COLLECTION="document_chunks_v1"
+DENSE_COLLECTION="document_semantic_minilm_v1"
 LOCK=threading.RLock()
 
 def sparse(text):
@@ -49,6 +51,10 @@ def upsert_rows(db_path,rows):
     with client(db_path) as c:
         for i in range(0,len(points),128):
             c.upsert(COLLECTION,points[i:i+128],wait=True)
+        # The optional semantic index is derived. A local encoder problem
+        # cannot prevent publication of the verified lexical/source index.
+        try:_dense_upsert(c,list(rows))
+        except Exception:pass
 
 def reconcile(db_path):
     # SQLite is authoritative. Synchronize derived vectors on startup/rebuild.
@@ -69,13 +75,18 @@ def reconcile(db_path):
         for i in range(0,len(updates),128):c.upsert(COLLECTION,updates[i:i+128],wait=True)
         removed=list(set(old)-set(wanted))
         for i in range(0,len(removed),128):c.delete(COLLECTION,points_selector=models.PointIdsList(points=removed[i:i+128]),wait=True)
-        return {"points":len(wanted),"updated":len(updates),"removed":len(removed)}
+        dense_count=0
+        try:dense_count=_dense_reconcile(c,rows)
+        except Exception:pass
+        return {"points":len(wanted),"updated":len(updates),"removed":len(removed),"semantic_points":dense_count}
 
 def delete_ids(db_path,ids):
     ids=list(ids)
     if not ids:return
     with client(db_path) as c:
-        for i in range(0,len(ids),128):c.delete(COLLECTION,points_selector=models.PointIdsList(points=ids[i:i+128]),wait=True)
+        for i in range(0,len(ids),128):
+            c.delete(COLLECTION,points_selector=models.PointIdsList(points=ids[i:i+128]),wait=True)
+            if c.collection_exists(DENSE_COLLECTION):c.delete(DENSE_COLLECTION,points_selector=models.PointIdsList(points=ids[i:i+128]),wait=True)
 
 def query_ids(db_path,query,allowed,limit=50):
     if not allowed:return []
@@ -87,3 +98,54 @@ def query_ids(db_path,query,allowed,limit=50):
 
 def count(db_path):
     with client(db_path) as c:return c.count(COLLECTION,exact=True).count
+
+def _dense_fingerprint(row):
+    return hashlib.sha256((semantic.MODEL_SHA256+"\0"+row["title"]+"\0"+row["text"]+"\0"+str(row["version_id"])).encode()).hexdigest()
+
+def _dense_upsert(c,rows):
+    enc=semantic.encoder()
+    if enc is None:return 0
+    if not c.collection_exists(DENSE_COLLECTION):
+        c.create_collection(DENSE_COLLECTION,vectors_config=models.VectorParams(size=semantic.DIM,distance=models.Distance.COSINE))
+    for i in range(0,len(rows),16):
+        batch=rows[i:i+16]
+        vectors=enc.encode([r["title"]+" "+r["text"] for r in batch])
+        points=[models.PointStruct(id=r["id"],vector=v,payload={"fingerprint":_dense_fingerprint(r),"version_id":r["version_id"]}) for r,v in zip(batch,vectors)]
+        if points:c.upsert(DENSE_COLLECTION,points,wait=True)
+    return len(rows)
+
+def _dense_reconcile(c,rows):
+    if semantic.encoder() is None:return 0
+    old={};cursor=None
+    if c.collection_exists(DENSE_COLLECTION):
+        while True:
+            points,cursor=c.scroll(DENSE_COLLECTION,offset=cursor,limit=256,with_payload=["fingerprint"],with_vectors=False)
+            old.update({int(p.id):(p.payload or {}).get("fingerprint") for p in points})
+            if cursor is None:break
+    wanted={r["id"]:r for r in rows}
+    _dense_upsert(c,[r for r in rows if old.get(r["id"])!=_dense_fingerprint(r)])
+    removed=list(set(old)-set(wanted))
+    for i in range(0,len(removed),128):c.delete(DENSE_COLLECTION,points_selector=models.PointIdsList(points=removed[i:i+128]),wait=True)
+    return c.count(DENSE_COLLECTION,exact=True).count
+
+def semantic_query(db_path,query,allowed,limit=50):
+    if not allowed:return [],False
+    enc=semantic.encoder()
+    if enc is None:return [],False
+    try:
+        vector=enc.encode([query])[0]
+        with client(db_path) as c:
+            if not c.collection_exists(DENSE_COLLECTION):return [],False
+            points=c.query_points(DENSE_COLLECTION,query=vector,query_filter=models.Filter(must=[models.HasIdCondition(has_id=list(allowed))]),limit=limit,with_payload=False).points
+        return [(int(p.id),float(p.score)) for p in points if p.score>=.30],True
+    except Exception:return [],False
+
+def semantic_index_status(db_path):
+    status=semantic.status()
+    if status["ready"]:
+        try:
+            with client(db_path) as c:
+                status["points"]=c.count(DENSE_COLLECTION,exact=True).count if c.collection_exists(DENSE_COLLECTION) else 0
+        except Exception:
+            status.update(ready=False,mode="lexical",reason="Semantic index unavailable; restart or rebuild.")
+    return status

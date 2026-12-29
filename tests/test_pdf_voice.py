@@ -34,7 +34,7 @@ class PDFVoiceTests(unittest.TestCase):
             pts,_=vc.scroll(COLLECTION,limit=10,with_payload=True,with_vectors=True)
             self.assertTrue(any("12 hours" in p.payload["text"] for p in pts));self.assertIn("lexical",pts[0].vector)
         result=self.c.post("/api/v1/search",json={"question":"training credits hours"}).json()
-        self.assertEqual(result["retrieval"],"qdrant_sparse_plus_bm25")
+        self.assertIn(result["retrieval"],{"qdrant_sparse_plus_bm25","qdrant_semantic_sparse_plus_bm25"})
         self.assertEqual(result["evidence"][0]["locator"],"Page 1")
         self.assertIn("12 hours",result["evidence"][0]["text"])
         doc=result["evidence"][0]["document_id"]

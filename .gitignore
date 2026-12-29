@@ -5,3 +5,6 @@ data/
 .env
 .env.*
 !.env.example
+
+models/minilm-l6-v2/
+*.onnx

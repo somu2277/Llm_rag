@@ -13,7 +13,8 @@ from .engine import queue_upload,process_one,accessible,acl_update,retire,safe_f
 from .parsers import MAX_BYTES
 from .retrieval import search
 from . import voice
-from .vectors import reconcile,count as vector_count
+from .vectors import reconcile,count as vector_count,semantic_index_status
+from .intelligence import pdf_tables,extractive_overview
 
 class Login(BaseModel):
     username:str=Field(min_length=3,max_length=40)
@@ -25,6 +26,9 @@ class SearchBody(BaseModel):
     document_id:int|None=Field(default=None,gt=0)
     file_type:Literal["txt","md","pdf","docx","csv","xlsx"]|None=None
     limit:int=Field(default=5,ge=1,le=10)
+class CompareBody(BaseModel):
+    document_ids:list[int]=Field(min_length=2,max_length=3)
+    question:str=Field(min_length=2,max_length=500)
 class GroupsBody(BaseModel):
     groups:list[str]=Field(min_length=1,max_length=50)
 class GroupBody(BaseModel):
@@ -87,7 +91,7 @@ def create_app(root=None,start_worker=True):
             stop.set()
             if start_worker:thread.join(timeout=5)
 
-    app=FastAPI(title="VaultSearch Advanced",version="0.3.0",lifespan=lifespan,
+    app=FastAPI(title="VaultSearch Advanced",version="0.4.0",lifespan=lifespan,
                 openapi_url=None if hosted else "/openapi.json")
     app.add_middleware(TrustedHostMiddleware,allowed_hosts=hosts)
     app.mount("/assets",StaticFiles(directory=front),name="assets")
@@ -172,9 +176,10 @@ def create_app(root=None,start_worker=True):
             checked=[item for item in result["evidence"] if permitted(item)]
             result["suggestions"]=[s["question"] for s in result.get("suggestions",[]) if permitted(s)]
             result["evidence"]=checked
+            result["related_evidence"]=[item for item in result.get("related_evidence",[]) if permitted(item)]
             if not checked:
                 result.pop("corrected_question",None)
-                result["status"]="insufficient_evidence";result["message"]="No authorized passage supports the important query terms."
+                result["status"]="insufficient_evidence";result["message"]="No exact supporting passage. Related semantic matches are shown separately if available."
             audit(conn,live["id"],"search",None,result["status"])
         return result
     @app.get("/api/v1/voice/status")
@@ -207,6 +212,57 @@ def create_app(root=None,start_worker=True):
                 AND EXISTS(SELECT 1 FROM document_acl a WHERE a.document_id=d.id AND a.group_name IN ({marks}))
                 ORDER BY d.title,d.id LIMIT ? OFFSET ?""",(*person["groups"],limit,offset)).fetchall()
             return {"items":[dict(row) for row in rows]}
+    @app.get("/api/v1/semantic/status")
+    def semantic_info(person=Depends(current)):return semantic_index_status(db)
+
+    # Declare the fixed compare route before the parameterized document route.
+    @app.post("/api/v1/documents/compare")
+    def compare(body:CompareBody,request:Request,person=Depends(write)):
+        if not body.question.strip():raise HTTPException(422,"Enter a comparison question.")
+        ids=list(dict.fromkeys(body.document_ids))
+        if len(ids)<2 or any(i<=0 for i in ids):raise HTTPException(422,"Choose two or three different documents.")
+        with connect(db) as conn:
+            initial={i:accessible(conn,i,person["groups"]) for i in ids}
+            if any(row is None for row in initial.values()):raise HTTPException(404,"Document not found.")
+        results={}
+        for doc_id in ids:
+            try:results[doc_id]=search(db,body.question,groups=person["groups"],document_id=doc_id,limit=3)
+            except Exception:raise HTTPException(503,"Comparison search unavailable.")
+        live=identity(db,request.cookies.get(COOKIE))
+        if not live:raise HTTPException(401,"Session ended.")
+        output=[]
+        with connect(db) as conn:
+            for doc_id in ids:
+                current=accessible(conn,doc_id,live["groups"])
+                if not current or current["version_number"]!=initial[doc_id]["version_number"]:raise HTTPException(409,"Document or authorization changed. Retry comparison.")
+                result=results[doc_id]
+                def current_version(item):return item["document_id"]==doc_id and item["version"]==current["version_number"]
+                exact=[x for x in result.get("evidence",[]) if current_version(x)]
+                context=[x for x in result.get("related_evidence",[]) if current_version(x)]
+                output.append({"document_id":doc_id,"title":current["title"],"source_name":current["source_name"],"version":current["version_number"],"evidence":exact,"related_evidence":context,"status":"matched" if exact else "insufficient_evidence"})
+            audit(conn,live["id"],"document_compare")
+        return {"question":body.question,"documents":output,"notice":"Side-by-side source evidence, not inferred differences or conclusions."}
+
+    @app.get("/api/v1/documents/{doc_id}/analysis")
+    def document_analysis(doc_id:int,request:Request,person=Depends(current)):
+        with connect(db) as conn:
+            row=accessible(conn,doc_id,person["groups"])
+            if not row:raise HTTPException(404,"Document not found.")
+            initial=dict(row)
+            chunks=[dict(c) for c in conn.execute("SELECT locator,text FROM chunks WHERE version_id=? ORDER BY ordinal LIMIT 1000",(row["active_version_id"],))]
+        overview=extractive_overview(chunks)
+        tables={"tables":[],"warnings":[],"truncated":False}
+        if initial["source_name"].lower().endswith(".pdf"):
+            try:tables=pdf_tables(safe_file(storage,initial["storage_name"]).read_bytes())
+            except Exception:tables["warnings"].append("Table extraction unavailable for this PDF.")
+        live=identity(db,request.cookies.get(COOKIE))
+        if not live:raise HTTPException(401,"Session ended.")
+        with connect(db) as conn:
+            current=accessible(conn,doc_id,live["groups"])
+            if not current or current["version_number"]!=initial["version_number"]:raise HTTPException(409,"Document or authorization changed. Retry analysis.")
+            audit(conn,live["id"],"document_analysis",doc_id)
+        return {"document_id":doc_id,"title":initial["title"],"source_name":initial["source_name"],"version":initial["version_number"],"overview":overview,**tables,"notice":"Extractive overview and detected table cells. Verify against the cited original PDF."}
+
     @app.get("/api/v1/documents/{doc_id}")
     def doc_detail(doc_id:int,person=Depends(current)):
         with connect(db) as conn:

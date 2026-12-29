@@ -8,3 +8,4 @@ python-multipart==0.0.32
 qdrant-client==1.21.0
 vosk==0.3.45
 pypdfium2==5.16.1
+pdfplumber==0.11.9

@@ -189,3 +189,12 @@ dialog::backdrop{background:#11281f66;backdrop-filter:blur(3px)}
 .reply:not(:empty){margin-top:18px}
 .shelf{margin-top:12px}
 @media(max-width:680px){.reply{min-height:56px}.miss{font-size:15px}.shelf{margin-top:3px}}
+
+/* v0.4 semantic retrieval and document intelligence; preserve existing visual theme. */
+.semantic-mode{display:inline-flex;align-items:center;gap:6px;margin:0 0 16px;font-size:12px;font-weight:650;color:#557268;border:1px solid #cfded4;background:#f1f7f2;border-radius:99px;padding:5px 10px}
+.answer-text mark{background:#f4e9b2;color:inherit;padding:0 .1em;border-radius:.16em}
+.semantic-context{border-left:3px solid #b2a06d;padding-left:12px;margin:14px 0}.semantic-context .answer-box{margin-top:8px}
+.intelligence{display:grid;gap:12px}.intelligence h3{margin:10px 0 0}.analysis-excerpt,.analysis-table{border:1px solid #e3e2dc;border-radius:10px;padding:12px;background:#fff}.analysis-excerpt p{white-space:pre-wrap;overflow-wrap:anywhere;margin:5px 0}.analysis-table h4{margin:0}.analysis-table table{min-width:100%}
+.notice-text{font-size:13px;color:#6d664f;border:1px solid #e6dfc5;background:#f7f3e7;border-radius:8px;padding:10px}
+.compare-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px}.compare-column{border:1px solid #e2e1d9;border-radius:10px;padding:12px;min-width:0;background:white}.compare-column h3{word-break:break-word}.compare-column .answer-text{font-size:14px;margin:12px 0 3px;overflow-wrap:anywhere}.compare-column .citation{margin:0 0 8px}.intelligence select[multiple]{min-height:100px}
+@media(max-width:640px){.compare-grid{grid-template-columns:1fr}}

@@ -42,3 +42,9 @@ Additional verification:
 - Actual frontend JavaScript DOM executed against a live local HTTP server: sign-in, PDF selector, cited PDF result, voice controls, dashboard vector count, and PDF upload dialog passed.
 - The local Flite TTS path produced WAV audio; Vosk transcribed the synthetic recording as "annual leave policy".
 - A physical microphone and Windows SAPI output were not available in the build environment; those device-specific checks remain for the Windows laptop.
+
+v0.4 regression verification
+- Base lexical mode: 42 tests executed, 41 passed and the optional semantic test skipped.
+- Genuine local quantized MiniLM mode: all 42 tests passed, including paraphrase retrieval, restricted-document exclusion, PDF table extraction, comparison and the existing voice/security tests.
+- Frontend JavaScript executed against a live local HTTP API: semantic PDF related result, exact highlighted answer, table analysis dialog and two-document comparison all verified.
+- Production deployment not triggered by this feature branch.

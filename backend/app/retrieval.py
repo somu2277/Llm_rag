@@ -4,7 +4,8 @@ from math import log, sqrt
 import re
 from .database import connect
 from .assist import correct, passages, related
-from .vectors import query_ids
+from .vectors import query_ids,semantic_query
+from . import semantic
 
 STOP = set("a an the is are was were be been being of to in on at for by and or with that this it its i me my you your we our us they their what which who when where how much many do does did can could would should will get have has had available allowance company companies tell please about explain describe define give show".split())
 SYNONYMS = [
@@ -102,10 +103,13 @@ def search(db_path, question, *, groups, limit=5, department=None, file_type=Non
           JOIN documents d ON d.id=v.document_id WHERE chunk_fts MATCH ? AND {where}
           ORDER BY score ASC,c.id ASC LIMIT 50""",[expr,*params]))
     vector=query_ids(db_path,expanded,allowed,limit=50)
+    dense,semantic_active=semantic_query(db_path,q,allowed,limit=50)
+    dense_ids=[i for i,_ in dense]
     lexical_ids=[r["id"] for r in lexical]
     lrank={i:p for p,i in enumerate(lexical_ids,1)}
     vrank={i:p for p,i in enumerate(vector,1)}
-    ids=sorted(set(lexical_ids+vector),key=lambda i:-(1/(60+lrank[i]) if i in lrank else 0)-(1/(60+vrank[i]) if i in vrank else 0))
+    drank={i:p for p,i in enumerate(dense_ids,1)}
+    ids=sorted(set(lexical_ids+vector+dense_ids),key=lambda i:(-(1/(60+lrank[i]) if i in lrank else 0)-(1/(60+vrank[i]) if i in vrank else 0)-(1/(60+drank[i]) if i in drank else 0),i))
     if not ids:return {"status":"insufficient_evidence","evidence":[],"message":"No supporting passage found."}
     with connect(db_path) as db:
         marks=",".join("?" for _ in ids)
@@ -139,7 +143,7 @@ def search(db_path, question, *, groups, limit=5, department=None, file_type=Non
             break
     # Never override a successful original search. The retry uses exactly the same scope.
     if not evidence and autocorrect:
-        revised = correct(q, rows, concepts, STOP)
+        revised = correct(q, [r for r in rows if r["id"] in lrank or r["id"] in vrank], concepts, STOP)
         if revised != q and len(revised) <= 500:
             retry = search(db_path, revised, groups=group_names, department=department,
                            file_type=file_type, document_id=document_id, limit=limit, autocorrect=False)
@@ -147,4 +151,35 @@ def search(db_path, question, *, groups, limit=5, department=None, file_type=Non
                 retry["corrected_question"] = revised
                 return retry
     suggestions = related([rows[i] for i in order], query_concepts, concepts, words)
-    return {"suggestions":suggestions, "status":"matched" if evidence else "insufficient_evidence","answer_type":"extractive","retrieval":"qdrant_sparse_plus_bm25","evidence":evidence,"message":"Relevant source passages. Verify context and policy exceptions." if evidence else "No passage supports all important query terms. Try a more specific search."}
+    nearby_evidence=[]
+    if not evidence and semantic_active:
+        nearby_evidence=_semantic_passages(q,rows,dense,limit)
+    return {"suggestions":suggestions, "status":"matched" if evidence else "insufficient_evidence","answer_type":"extractive","retrieval":"qdrant_semantic_sparse_plus_bm25" if semantic_active else "qdrant_sparse_plus_bm25","semantic_active":semantic_active,"related_evidence":nearby_evidence,"evidence":evidence,"message":"Relevant source passages. Verify context and policy exceptions." if evidence else "No passage supports all important query terms. Try a more specific search."}
+
+def _semantic_passages(question,rows,dense,limit):
+    """Contextual passages, never labeled as an exact answer or entailment."""
+    try:
+        import numpy as np
+        enc=semantic.encoder()
+        if enc is None:return []
+        lookup={r["id"]:r for r in rows};candidates=[];seen=set()
+        for cid,score in dense[:8]:
+            if score<.45 or cid not in lookup:continue
+            row=lookup[cid]
+            for passage in passages(row["text"]):
+                text=passage.strip()
+                if len(text)<8 or len(text)>1800 or text in seen:continue
+                seen.add(text);candidates.append((row,text))
+                if len(candidates)>=30:break
+            if len(candidates)>=30:break
+        if not candidates:return []
+        v=enc.encode([question]+[p[1] for p in candidates])
+        scores=[float(np.dot(v[0],x)) for x in v[1:]]
+        results=[]
+        for i in sorted(range(len(candidates)),key=lambda j:-scores[j]):
+            if scores[i]<.52:break
+            row,text=candidates[i]
+            results.append({"text":text,"document_id":row["document_id"],"title":row["title"],"department":row["department"],"source_name":row["source_name"],"version":row["version_number"],"locator":row["locator"],"match_type":"semantic_context"})
+            if len(results)>=min(3,limit):break
+        return results
+    except Exception:return []

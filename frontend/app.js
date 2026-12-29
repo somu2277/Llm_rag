@@ -84,10 +84,21 @@ function showApp(person){
  navigate("search")
 }
 const noAnswer="I couldn’t find that in your documents.";
-function answerBox(items,speechReady){
+function highlighted(text,question){
+ const p=el("p",null,"answer-text");
+ const stop=new Set("what how why when where which who is are was were the this that your with from about and for can could would should".split(" "));
+ const query=new Set((question.toLocaleLowerCase().match(/[\p{L}\p{N}_]+/gu)||[]).filter(x=>x.length>=3&&!stop.has(x)));
+ let end=0;
+ for(const m of text.matchAll(/[\p{L}\p{N}_]+/gu)){
+  p.append(document.createTextNode(text.slice(end,m.index)));
+  const token=m[0];p.append(query.has(token.toLocaleLowerCase())?el("mark",token):document.createTextNode(token));end=m.index+token.length
+ }
+ p.append(document.createTextNode(text.slice(end)));return p
+}
+function answerBox(items,speechReady,question="",title="Answer"){
  const box=el("article",null,"answer-box");
  const head=el("div",null,"result-head");
- head.append(el("h2","Answer"));
+ head.append(el("h2",title));
  box.append(head);
  const refs=new Map(), seen=new Set(), lines=[];
  for(const item of items){
@@ -98,7 +109,7 @@ function answerBox(items,speechReady){
   const ref=refs.get(item.document_id);
   ref.locations.add(item.locator);
   lines.push(text);
-  const paragraph=el("p",text,"answer-text");
+  const paragraph=highlighted(text,question);
   const cite=el("sup",String(ref.number));
   cite.title=item.title+" · "+item.locator;
   cite.setAttribute("aria-label","Source "+ref.number+", "+item.locator);
@@ -124,6 +135,7 @@ function answerBox(items,speechReady){
    }));
    b.setAttribute("aria-pressed","false");tools.append(b)
   }
+  tools.append(button("Analyze",guarded(()=>analyzeDocument(item.document_id))));
   row.append(info,tools);sources.append(row)
  }
  box.append(sources);
@@ -131,11 +143,14 @@ function answerBox(items,speechReady){
 }
 async function renderSearch(){
  const session=me;
- const [lib,vs]=await Promise.all([getLibrary(),api("/voice/status").catch(()=>({}))]);
+ const [lib,vs,sem]=await Promise.all([getLibrary(),api("/voice/status").catch(()=>({})),api("/semantic/status").catch(()=>({ready:false}))]);
  if(page!=="search"||session!==me)return;
  const panel=el("section",null,"ask");
  const header=el("div",null,"ask-title");
  header.append(icon("book"),el("h1","Ask your documents"));
+ const mode=el("div",sem.ready&&sem.points>0?"Semantic + keyword retrieval":"Keyword + sparse vector retrieval","semantic-mode");
+ if(!sem.ready){mode.title=sem.reason||"Optional local encoder not installed."}
+ else if(!sem.points)mode.title="Semantic model installed; index documents first."
  const form=el("form",null,"composer");
  const [sl,source]=select("Search in",[{label:"All documents",value:""},...lib.items.map(d=>({label:d.title+" · "+d.source_name,value:String(d.id)}))],[String(selectedDoc||"")]);
  sl.className="scope";sl.prepend(icon("folder"));
@@ -170,7 +185,7 @@ async function renderSearch(){
   const name=el("span");name.append(el("strong",d.title),el("small",d.department+" · "+d.source_name));
   row.append(icon("file"),name,icon("arrow"));shelf.append(row)
  }
- panel.append(header,form,hint,reply,shelf);content.replaceChildren(panel);
+ panel.append(header,mode,form,hint,reply,shelf);content.replaceChildren(panel);
  let revision=0;
  function changeScope(){
   revision++;selectedDoc=Number(source.value)||null;reply.replaceChildren();
@@ -195,7 +210,7 @@ async function renderSearch(){
    if(!panel.isConnected||token!==revision)return;
    let spoken=noAnswer;
    if(result.status==="insufficient_evidence"||result.evidence?.length===0){
-    reply.append(el("p",noAnswer,"miss"))
+    reply.append(el("p",result.related_evidence?.length?"I couldn’t verify an exact answer. See related source passages below.":noAnswer,"miss"))
    }else{
     if(result.corrected_question){
      const note=el("div",null,"correction");
@@ -205,8 +220,12 @@ async function renderSearch(){
      note.append(label,button("Use original wording",()=>ask(question,false)));
      reply.append(note)
     }
-    const answer=answerBox(result.evidence,vs.speech_ready);
+    const answer=answerBox(result.evidence,vs.speech_ready,result.corrected_question||question);
     reply.append(answer.box);spoken=answer.spoken
+   }
+   if(result.related_evidence?.length){
+    const relatedContext=el("div",null,"semantic-context");
+    relatedContext.append(el("p","These passages are semantically related, but the source does not establish an exact answer to your question.","muted"),answerBox(result.related_evidence,vs.speech_ready,question,"Related source passages").box);reply.append(relatedContext)
    }
    if(result.suggestions?.length){
     const related=el("section",null,"related");
@@ -294,7 +313,37 @@ function setupMic(mic,q,hint,vs){
  });
 }
 async function preview(id){const d=await api("/documents/"+id);const body=el("div");body.append(el("p",d.department+" · "+d.source_name+" · version "+d.version_number,"muted"));const a=el("a","Download original","secondary");a.href="/api/v1/documents/"+id+"/download";a.setAttribute("download","");body.append(a);d.excerpts.forEach(x=>{const n=el("div",null,"excerpt");n.append(el("strong",x.locator),el("div",x.text));body.append(n)});dialog(d.title,body)}
-async function renderLibrary(){const data=await getLibrary();if(page!=="library")return;content.replaceChildren();pageHead("Library","Choose a document to search or preview.");const c=card();table(c,["Document","Department","Filename","Version","Actions"],data.items.map(d=>[d.title,d.department,d.source_name,d.version_number,actions(button("Ask this",()=>{selectedDoc=d.id;navigate("search")},"primary small"),button("Preview",guarded(()=>preview(d.id)),"secondary small"),button("Download",()=>{location.href="/api/v1/documents/"+d.id+"/download"}))]))}
+async function analyzeDocument(id){
+ const d=await api("/documents/"+id+"/analysis");
+ const body=el("div",null,"intelligence");
+ body.append(el("p",d.source_name+" · v"+d.version,"muted"),el("p",d.notice,"notice-text"),el("h3","Extractive overview"));
+ if(!d.overview.length)body.append(el("p","No meaningful source passages were extracted.","empty"));
+ for(const x of d.overview){const c=el("div",null,"analysis-excerpt");c.append(el("span",x.locator,"citation"),el("p",x.text));body.append(c)}
+ body.append(el("h3","Detected PDF tables"));
+ if(!d.tables.length)body.append(el("p","No ruled tables were detected (scanned and complex layouts may require manual review).","muted"));
+ for(const t of d.tables){const section=el("section",null,"analysis-table");section.append(el("h4","Page "+t.page+" · Table "+t.table),el("p",t.header_from_pdf?"Headers detected in first row":"Generic column labels; original row order preserved","citation"));
+ table(section,["PDF row",...t.headers],t.rows.map(r=>[r.row,...r.cells]));body.append(section)}
+ for(const warning of d.warnings||[])body.append(el("p",warning,"warning"));
+ dialog("Analyze · "+d.title,body)
+}
+function compareDocuments(items){
+ const form=el("form",null,"intelligence"),[dl,docs]=select("Select two or three documents",items.map(d=>({label:d.title+" · "+d.source_name,value:String(d.id)})),[],true);
+ const [ql,q]=input("Comparison question","text","",true);q.placeholder="e.g. annual leave days";q.maxLength=500;
+ const selectedLabel=el("p","Compare source passages side by side. No inferred conclusions.","muted"), submit=el("button","Compare documents","primary"),result=el("section");form.append(dl,ql,selectedLabel,submit,result);
+ form.addEventListener("submit",async e=>{e.preventDefault();
+ const ids=values(docs).map(Number);if(ids.length<2||ids.length>3){toast("Choose two or three documents.",true);return}
+ submit.disabled=true;result.replaceChildren(el("p","Comparing authorized sources…","muted"));
+ try{const data=await api("/documents/compare",{method:"POST",json:{document_ids:ids,question:q.value}});result.replaceChildren(el("p",data.notice,"notice-text"));const grid=el("div",null,"compare-grid");
+ for(const doc of data.documents){const col=el("article",null,"compare-column");col.append(el("h3",doc.title),el("p",doc.source_name+" · v"+doc.version,"citation"));
+ if(doc.evidence.length){for(const x of doc.evidence){col.append(highlighted(x.text,data.question),el("p",x.locator,"citation"))}}
+ else{col.append(el("p","No exact evidence for this question.","muted"));for(const x of doc.related_evidence||[]){col.append(el("strong","Related context"),highlighted(x.text,data.question),el("p",x.locator,"citation"))}}
+ grid.append(col)}result.append(grid)}catch(err){result.replaceChildren(el("p",err.message,"warning"))}finally{submit.disabled=false}
+ });dialog("Compare documents",form)
+}
+async function renderLibrary(){
+ const data=await getLibrary();if(page!=="library")return;content.replaceChildren();const head=pageHead("Library","Search, analyze or compare your authorized documents.");if(data.items.length>=2)head.append(button("Compare documents",()=>compareDocuments(data.items),"primary small"));const c=card();
+ table(c,["Document","Department","Filename","Version","Actions"],data.items.map(d=>[d.title,d.department,d.source_name,d.version_number,actions(button("Ask this",()=>{selectedDoc=d.id;navigate("search")},"primary small"),button("Analyze",guarded(()=>analyzeDocument(d.id)),"secondary small"),button("Preview",guarded(()=>preview(d.id)),"secondary small"),button("Download",()=>{location.href="/api/v1/documents/"+d.id+"/download"}))]))
+}
 async function renderDashboard(){const d=await api("/admin/stats");if(page!=="dashboard")return;content.replaceChildren();pageHead("Workspace overview","Document coverage, access and indexing activity.");const grid=el("div",null,"grid");for(const [label,key] of [["Active documents","documents"],["Indexed chunks","indexed_chunks"],["Vector points","vector_points"],["Active users","users"],["Pending jobs","queued"],["Failed jobs","failed"],["Feedback entries","feedback"]]){const s=el("div",null,"stat");s.append(el("span",label),el("strong",d[key]));grid.append(s)}content.append(grid);const c=card("Data source breakdown");table(c,["Source type","Active documents"],d.sources.map(s=>[s.source_type,s.count]));const quick=card("Quick actions");quick.append(actions(button("Upload document",()=>navigate("documents"),"primary"),button("Review indexing",()=>navigate("jobs"),"secondary"),button("Manage access",()=>navigate("users"))));content.append(el("p","Demo workspace. Use sample documents only.","warning"))}
 async function renderDocuments(){const [docs,gs]=await Promise.all([api("/admin/documents"),api("/admin/groups")]);if(page!=="documents")return;content.replaceChildren();pageHead("Documents","Add files, update versions and manage access.");const upload=card("Upload or replace a document");const form=el("form"),fields=el("div",null,"form-grid");const [ll,file]=input("File","file");file.accept=".pdf,.docx,.xlsx,.csv,.txt,.md";const [tl,title]=input("Document title");const [kl,key]=input("Stable source key (optional for new files)","text","",false);key.placeholder="Use the same key to create a new version";const [dl,dept]=input("Department","text","General");const [gl,groups]=select("Access groups",gs.items,["employee"],true);fields.append(ll,tl,kl,dl,gl);form.append(fields);const f=el("div",null,"form-actions");const sub=el("button","Queue indexing","primary");f.append(sub);form.append(f);upload.append(form);file.addEventListener("change",()=>{if(file.files[0]&&!title.value)title.value=file.files[0].name.replace(/\.[^.]+$/,"").replace(/[_-]/g," ")});form.addEventListener("submit",async e=>{e.preventDefault();sub.disabled=true;try{const data=new FormData();data.append("file",file.files[0]);data.append("title",title.value);data.append("department",dept.value);data.append("source_key",key.value);values(groups).forEach(g=>data.append("groups",g));const r=await api("/admin/documents",{method:"POST",body:data});toast("Indexing job #"+r.job_id+" queued.");navigate("jobs")}catch(err){toast(err.message,true)}finally{sub.disabled=false}});
  const c=card("Document registry");table(c,["Document / key","Department","Access groups","Version","State","Actions"],docs.items.map(d=>{const titleCell=el("div");titleCell.append(el("strong",d.title),el("div",d.source_key,"citation"));return [titleCell,d.department,d.groups.join(", "),d.version_number,pill(d.state),actions(button("New version",()=>{title.value=d.title;key.value=d.source_key;dept.value=d.department;Array.from(groups.options).forEach(o=>o.selected=d.groups.includes(o.value));upload.scrollIntoView({behavior:"smooth"})},"secondary small"),button("Access",()=>editAcl(d,gs.items)),button("History",()=>{const p=el("div");table(p,["Version","Filename","Indexed UTC"],d.versions.map(v=>[v.version_number,v.source_name,v.created_at]));dialog(d.title+" versions",p)}),button("Retire",guarded(async()=>{if(!confirm("Retire this document and remove it from search?"))return;await api("/admin/documents/"+d.id+"/retire",{method:"POST"});toast("Retired.");navigate("documents")}),"danger small"))]}))}

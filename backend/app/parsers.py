@@ -55,6 +55,12 @@ def extract(path: Path, raw: bytes) -> list[Segment]:
                 text = ocr_pdf_page(raw,i-1)
             if text.strip():
                 segments.append(Segment(text.strip(), f"Page {i}"))
+        try:
+            from .intelligence import pdf_tables,indexed_table_segments
+            segments.extend(Segment(text,locator) for text,locator in indexed_table_segments(pdf_tables(raw)))
+        except Exception:
+            # Text/OCR remains useful if the optional table parser cannot handle this layout.
+            pass
     elif ext == ".docx":
         _check_office_archive(raw)
         from docx import Document

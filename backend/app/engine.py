@@ -60,7 +60,9 @@ def publish_job(db_path,storage,job):
             doc_id=doc["id"]
             current=db.execute("SELECT * FROM versions WHERE id=?",(doc["active_version_id"],)).fetchone()
             if current and current["sha256"]==digest and doc["state"]=="active" and doc["title"]==job["title"] and doc["department"]==job["department"]:
-                duplicate=True; version=current["version_number"]
+                old=[(r["text"],r["locator"]) for r in db.execute("SELECT text,locator FROM chunks WHERE version_id=? ORDER BY ordinal",(current["id"],))]
+                duplicate=old==[(seg.text,seg.locator) for seg in parsed]
+                version=current["version_number"] if duplicate else current["version_number"]+1
             else:
                 version=db.execute("SELECT coalesce(max(version_number),0)+1 FROM versions WHERE document_id=?",(doc_id,)).fetchone()[0]
         else:
