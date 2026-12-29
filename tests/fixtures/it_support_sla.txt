@@ -1,0 +1,2 @@
+Severity-one IT incidents should receive an initial response within 30 minutes.
+Employees should report incidents through the internal support portal.
