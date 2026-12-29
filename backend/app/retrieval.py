@@ -3,9 +3,10 @@ from collections import Counter
 from math import log, sqrt
 import re
 from .database import connect
+from .assist import correct, passages, related
 from .vectors import query_ids
 
-STOP = set("a an the is are was were be been being of to in on at for by and or with that this it its i me my you your we our us they their what which who when where how much many do does did can could would should will get have has had available allowance company companies tell please about".split())
+STOP = set("a an the is are was were be been being of to in on at for by and or with that this it its i me my you your we our us they their what which who when where how much many do does did can could would should will get have has had available allowance company companies tell please about explain describe define give show".split())
 SYNONYMS = [
     {"pto", "leave"}, {"annual", "yearly"},
     {"reimbursement", "reimburse", "expense"},
@@ -72,7 +73,7 @@ def _support(text, title, query_concepts):
     return matched == len(query_concepts) and direct >= max(1, (len(query_concepts)+1)//2)
 
 
-def search(db_path, question, *, groups, limit=5, department=None, file_type=None, document_id=None):
+def search(db_path, question, *, groups, limit=5, department=None, file_type=None, document_id=None, autocorrect=True):
     q = question.strip()
     if not q or len(q) > 500:
         raise ValueError("Question must contain 1–500 characters.")
@@ -121,13 +122,14 @@ def search(db_path, question, *, groups, limit=5, department=None, file_type=Non
     seen=set()
     for i in order:
         row=rows[i]
-        sentences = re.split(r"(?<=[.!?])\s+|\n+", row["text"])
-        for sentence in sentences:
+        for sentence in passages(row["text"]):
             exact = sentence.strip()
             if not exact or not _support(exact,row["title"],query_concepts):
                 continue
             key=(row["document_id"],row["version_number"],exact)
-            if key in seen:
+            if key in seen or any(e["document_id"]==row["document_id"] and
+                                  e["locator"]==row["locator"] and e["text"].endswith("\n"+exact)
+                                  for e in evidence):
                 continue
             seen.add(key)
             evidence.append({"text":exact,"document_id":row["document_id"],"title":row["title"],"department":row["department"],"source_type":row["source_type"],"source_name":row["source_name"],"version":row["version_number"],"locator":row["locator"],"relevance_rank":len(evidence)+1})
@@ -135,4 +137,14 @@ def search(db_path, question, *, groups, limit=5, department=None, file_type=Non
                 break
         if len(evidence)>=min(max(limit,1),10):
             break
-    return {"status":"matched" if evidence else "insufficient_evidence","answer_type":"extractive","retrieval":"qdrant_sparse_plus_bm25","evidence":evidence,"message":"Relevant source passages. Verify context and policy exceptions." if evidence else "No passage supports all important query terms. Try a more specific search."}
+    # Never override a successful original search. The retry uses exactly the same scope.
+    if not evidence and autocorrect:
+        revised = correct(q, rows, concepts, STOP)
+        if revised != q and len(revised) <= 500:
+            retry = search(db_path, revised, groups=group_names, department=department,
+                           file_type=file_type, document_id=document_id, limit=limit, autocorrect=False)
+            if retry["evidence"]:
+                retry["corrected_question"] = revised
+                return retry
+    suggestions = related([rows[i] for i in order], query_concepts, concepts, words)
+    return {"suggestions":suggestions, "status":"matched" if evidence else "insufficient_evidence","answer_type":"extractive","retrieval":"qdrant_sparse_plus_bm25","evidence":evidence,"message":"Relevant source passages. Verify context and policy exceptions." if evidence else "No passage supports all important query terms. Try a more specific search."}
