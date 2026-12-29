@@ -1,4 +1,4 @@
-"""VaultSearch Advanced -- loopback-only enterprise-workflow prototype."""
+"""VaultSearch: loopback by default, or a single HTTPS Render demo host."""
 import contextlib, hmac, os, re, sqlite3, threading, time
 from pathlib import Path
 from typing import Literal
@@ -44,8 +44,26 @@ class FeedbackBody(BaseModel):
     useful:bool
 
 def create_app(root=None,start_worker=True):
+    hosted=os.environ.get("RENDER")=="true"
+    hosts=["localhost","127.0.0.1","testserver"]
+    if hosted:
+        hostname=os.environ.get("RENDER_EXTERNAL_HOSTNAME","").lower()
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]*\.onrender\.com",hostname):
+            raise RuntimeError("A valid RENDER_EXTERNAL_HOSTNAME is required.")
+        hosts=[hostname]
+    secure_cookie=hosted or os.environ.get("VAULTSEARCH_HTTPS")=="1"
     db,storage=settings(root)
     init_db(db)
+    if hosted:
+        # Only initialize a fresh database. Never reset existing passwords.
+        password=os.environ.pop("VAULTSEARCH_ADMIN_PASSWORD","")
+        with connect(db) as conn:
+            empty=conn.execute("SELECT 1 FROM accounts LIMIT 1").fetchone() is None
+        if empty:
+            if not 16<=len(password.strip())<=128:
+                raise RuntimeError("Set VAULTSEARCH_ADMIN_PASSWORD to a random 16-128 character secret.")
+            create_account(db,"admin",password,"admin",["employee"])
+        del password
     front=Path(__file__).resolve().parents[2]/"frontend"
     stop=threading.Event()
     def worker():
@@ -68,18 +86,20 @@ def create_app(root=None,start_worker=True):
             stop.set()
             if start_worker:thread.join(timeout=5)
 
-    app=FastAPI(title="VaultSearch Advanced",version="0.3.0",lifespan=lifespan)
-    app.add_middleware(TrustedHostMiddleware,allowed_hosts=["localhost","127.0.0.1","testserver"])
+    app=FastAPI(title="VaultSearch Advanced",version="0.3.0",lifespan=lifespan,
+                openapi_url=None if hosted else "/openapi.json")
+    app.add_middleware(TrustedHostMiddleware,allowed_hosts=hosts)
     app.mount("/assets",StaticFiles(directory=front),name="assets")
 
     @app.middleware("http")
     async def secured(request:Request,call_next):
         peer=request.client.host if request.client else ""
-        if peer not in {"127.0.0.1","::1","testclient"}:
+        if not hosted and peer not in {"127.0.0.1","::1","testclient"}:
             return JSONResponse({"detail":"Loopback development application only."},status_code=403)
         if request.method not in {"GET","HEAD","OPTIONS"}:
             origin=request.headers.get("origin")
-            if origin and origin!=f"{request.url.scheme}://{request.url.netloc}":
+            expected=f"https://{hostname}" if hosted else f"{request.url.scheme}://{request.url.netloc}"
+            if (hosted or origin) and origin!=expected:
                 return JSONResponse({"detail":"Cross-origin request rejected."},status_code=403)
             if request.headers.get("sec-fetch-site")=="cross-site":
                 return JSONResponse({"detail":"Cross-site request rejected."},status_code=403)
@@ -107,9 +127,17 @@ def create_app(root=None,start_worker=True):
         return person
 
     @app.get("/",response_class=HTMLResponse)
-    def home():return (front/"index.html").read_text(encoding="utf-8")
+    def home():
+        html=(front/"index.html").read_text(encoding="utf-8")
+        if hosted:
+            html=(html.replace("Use your local workspace credentials.","Use your workspace credentials.")
+                      .replace("Demo accounts are created by the local operator CLI.",
+                               "Temporary demo. Use sample documents only. Uploads may be lost after inactivity.")
+                      .replace("Private local runtime","Hosted demo")
+                      .replace("Local retrieval","Document retrieval"))
+        return html
     @app.get("/health")
-    def health():return {"status":"ok","mode":"private_local","llm":False}
+    def health():return {"status":"ok","mode":"render_demo" if hosted else "private_local","llm":False}
     @app.get("/ready")
     def ready():
         with connect(db) as conn:conn.execute("SELECT count(*) FROM chunk_fts").fetchone()
@@ -119,7 +147,7 @@ def create_app(root=None,start_worker=True):
         raw,status=sign_in(db,body.username,body.password)
         if status=="locked":raise HTTPException(429,"Too many attempts. Try again in 5 minutes.")
         if not raw:raise HTTPException(401,"Invalid username or password.")
-        response.set_cookie(COOKIE,raw,httponly=True,samesite="strict",secure=os.environ.get("VAULTSEARCH_HTTPS")=="1",max_age=SESSION_TTL,path="/")
+        response.set_cookie(COOKIE,raw,httponly=True,samesite="strict",secure=secure_cookie,max_age=SESSION_TTL,path="/")
         return identity(db,raw)
     @app.post("/api/v1/auth/logout")
     def logout(request:Request,response:Response,person=Depends(write)):
