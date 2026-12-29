@@ -84,24 +84,50 @@ function showApp(person){
  navigate("search")
 }
 const noAnswer="I couldn’t find that in your documents.";
-function passage(item,speechReady){
- const article=el("article",null,"passage");
- const title=el("h3",item.title);title.prepend(icon("file"));
- const link=button("Open source",guarded(()=>preview(item.document_id)),"secondary small");
- link.append(icon("arrow"));
- const meta=el("div",item.source_name+" · "+item.locator+" · v"+item.version,"citation");
- const tools=actions(button("Read aloud",guarded(()=>speakText(item.text))));
- tools.firstChild.prepend(icon("speaker"));if(!speechReady)tools.replaceChildren();
- for(const [label,useful] of [["Useful",true],["Not useful",false]]){
-  const b=button(label,guarded(async()=>{
-   await api("/feedback",{method:"POST",json:{document_id:item.document_id,useful}});
-   tools.querySelectorAll("[aria-pressed]").forEach(x=>x.setAttribute("aria-pressed",String(x===b)));
-   toast("Feedback saved.")
-  }));
-  b.setAttribute("aria-pressed","false");tools.append(b)
+function answerBox(items,speechReady){
+ const box=el("article",null,"answer-box");
+ const head=el("div",null,"result-head");
+ head.append(el("h2","Answer"));
+ box.append(head);
+ const refs=new Map(), seen=new Set(), lines=[];
+ for(const item of items){
+  const text=item.text.trim(),key=text.replace(/\s+/g," ").toLowerCase();
+  if(!text||seen.has(key))continue;
+  seen.add(key);
+  if(!refs.has(item.document_id))refs.set(item.document_id,{item,number:refs.size+1,locations:new Set()});
+  const ref=refs.get(item.document_id);
+  ref.locations.add(item.locator);
+  lines.push(text);
+  const paragraph=el("p",text,"answer-text");
+  const cite=el("sup",String(ref.number));
+  cite.title=item.title+" · "+item.locator;
+  cite.setAttribute("aria-label","Source "+ref.number+", "+item.locator);
+  paragraph.append(cite);
+  box.append(paragraph)
  }
- const top=el("div",null,"result-head");top.append(title,link);
- article.append(top,meta,el("p",item.text,"quote"),tools);return article
+ if(speechReady){
+  const read=button("Read aloud",guarded(()=>speakText(lines.join("\n"))));
+  read.prepend(icon("speaker"));head.append(read)
+ }
+ const sources=el("footer",null,"sources");
+ for(const {item,number,locations} of refs.values()){
+  const row=el("div",null,"source-line");
+  const info=el("div",null,"citation");
+  info.append(el("strong",number+". "+item.title),el("span",item.source_name+" · "+[...locations].join(", ")+" · v"+item.version));
+  const tools=actions();
+  tools.setAttribute("aria-label","Feedback for "+item.title);
+  for(const [label,useful] of [["Useful",true],["Not useful",false]]){
+   const b=button(label,guarded(async()=>{
+    await api("/feedback",{method:"POST",json:{document_id:item.document_id,useful}});
+    tools.querySelectorAll("button").forEach(x=>x.setAttribute("aria-pressed",String(x===b)));
+    toast("Feedback saved.")
+   }));
+   b.setAttribute("aria-pressed","false");tools.append(b)
+  }
+  row.append(info,tools);sources.append(row)
+ }
+ box.append(sources);
+ return {box,spoken:lines.join("\n")}
 }
 async function renderSearch(){
  const session=me;
@@ -115,7 +141,7 @@ async function renderSearch(){
  sl.className="scope";sl.prepend(icon("folder"));
  const q=el("textarea");q.rows=2;q.required=true;q.maxLength=500;
  q.placeholder="What would you like to know?";q.setAttribute("aria-label","Question");
- const submit=el("button","Search","primary");submit.append(icon("arrow"));
+ const submit=el("button","Ask","primary");submit.append(icon("arrow"));
  const mic=button(null,()=>{},"mic");mic.title="Record question";mic.setAttribute("aria-label","Record question");mic.append(icon("mic"));
  const hint=el("span",null,"voice-indicator");hint.setAttribute("role","status");
  const [dl,dept]=input("Department","text","",false);dept.placeholder="All departments";
@@ -134,7 +160,7 @@ async function renderSearch(){
  setupMic(mic,q,hint,vs);
  if(!vs.recognition_ready)mic.title="Voice input unavailable";
  form.append(sl,q,filters,bar);
- const reply=el("section",null,"reply");reply.setAttribute("aria-live","polite");reply.setAttribute("aria-label","Search results");
+ const reply=el("section",null,"reply");reply.setAttribute("aria-live","polite");reply.setAttribute("aria-label","Answer and related questions");
  const shelf=el("section",null,"shelf");
  const shelfHead=el("div",null,"result-head");shelfHead.append(el("h2","Your documents"),button("View library",()=>navigate("library")));
  shelfHead.lastChild.append(icon("arrow"));shelf.append(shelfHead);
@@ -154,25 +180,51 @@ async function renderSearch(){
  }
  changeScope();source.onchange=type.onchange=dept.oninput=changeScope;
  q.onkeydown=e=>{if(e.key==="Enter"&&!e.shiftKey&&!e.isComposing){e.preventDefault();if(!submit.disabled)form.requestSubmit()}};
- form.onsubmit=async e=>{
-  e.preventDefault();
-  if(!q.value.trim()||submit.disabled){q.focus();return}
+ q.oninput=()=>{revision++;if(currentAudio)currentAudio.pause()};
+ form.onsubmit=e=>{e.preventDefault();return ask(q.value.trim())};
+ async function ask(question,autocorrect=true){
+  if(submit.disabled)return;
+  if(!question){q.focus();return}
   const token=++revision;
   if(currentAudio)currentAudio.pause();
-  submit.disabled=true;submit.replaceChildren("Searching…");reply.setAttribute("aria-busy","true");
+  q.value=question;
+  submit.disabled=true;submit.replaceChildren("Finding…");reply.setAttribute("aria-busy","true");
+  reply.replaceChildren();
   try{
-   const result=await api("/search",{method:"POST",json:{question:q.value.trim(),department:dept.value.trim()||null,file_type:type.value||null,document_id:selectedDoc,limit:5}});
+   const result=await api("/search",{method:"POST",json:{question,autocorrect,department:dept.value.trim()||null,file_type:type.value||null,document_id:selectedDoc,limit:5}});
    if(!panel.isConnected||token!==revision)return;
+   let spoken=noAnswer;
    if(result.status==="insufficient_evidence"||result.evidence?.length===0){
-    reply.replaceChildren(el("p",noAnswer,"miss"))
+    reply.append(el("p",noAnswer,"miss"))
    }else{
-    reply.replaceChildren(...result.evidence.map(item=>passage(item,vs.speech_ready)))
+    if(result.corrected_question){
+     const note=el("div",null,"correction");
+     q.value=result.corrected_question;
+     const label=el("span","Spelling corrected from ");
+     label.append(el("strong","“"+question+"”"));
+     note.append(label,button("Use original wording",()=>ask(question,false)));
+     reply.append(note)
+    }
+    const answer=answerBox(result.evidence,vs.speech_ready);
+    reply.append(answer.box);spoken=answer.spoken
    }
-   if(auto.checked)speakText(result.evidence?.[0]?.text||noAnswer).catch(err=>toast(err.message,true))
+   if(result.suggestions?.length){
+    const related=el("section",null,"related");
+    related.append(el("h2","Related questions"));
+    for(const text of result.suggestions){
+     const follow=button(text,()=>ask(text),"follow-up");
+     follow.append(icon("arrow"));related.append(follow)
+    }
+    reply.append(related)
+   }
+   if(reply.getBoundingClientRect().top<0){
+    reply.scrollIntoView({block:"start"})
+   }
+   if(auto.checked)speakText(spoken).catch(err=>toast(err.message,true))
   }catch(err){
    if(token===revision)reply.replaceChildren(el("p",err.message,"warning"))
   }finally{
-   submit.disabled=false;submit.replaceChildren("Search",icon("arrow"));reply.removeAttribute("aria-busy")
+   submit.disabled=false;submit.replaceChildren("Ask",icon("arrow"));reply.removeAttribute("aria-busy")
   }
  }
 }
@@ -236,7 +288,7 @@ function setupMic(mic,q,hint,vs){
  processor.onaudioprocess=e=>chunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
  mic.disabled=false;mic.replaceChildren("Stop");mic.setAttribute("aria-label","Stop recording");mic.classList.add("recording");hint.textContent="Recording… Up to 40 seconds.";
  stopRecording=async(send=false)=>{if(stopped)return;stopped=true;clearTimeout(timer);stopRecording=null;processor.disconnect();source.disconnect();silence.disconnect();stream.getTracks().forEach(t=>t.stop());const rate=ctx.sampleRate;await ctx.close();mic.replaceChildren(icon("mic"));mic.setAttribute("aria-label","Record question");mic.classList.remove("recording");hint.textContent="";if(!send)return;
- mic.disabled=true;hint.textContent="Transcribing your question…";try{const size=chunks.reduce((n,c)=>n+c.length,0),samples=new Float32Array(size);let i=0;for(const c of chunks){samples.set(c,i);i+=c.length}const data=new FormData();data.append("audio",wavBlob(samples,rate),"question.wav");const r=await api("/voice/transcribe",{method:"POST",body:data});q.value=r.text||"";hint.textContent=r.text?"Review transcript, then search.":"No speech recognized. Try again.";q.focus()}catch(err){hint.textContent=err.message;toast(err.message,true)}finally{mic.disabled=false;chunks=[]}};
+ mic.disabled=true;hint.textContent="Transcribing your question…";try{const size=chunks.reduce((n,c)=>n+c.length,0),samples=new Float32Array(size);let i=0;for(const c of chunks){samples.set(c,i);i+=c.length}const data=new FormData();data.append("audio",wavBlob(samples,rate),"question.wav");const r=await api("/voice/transcribe",{method:"POST",body:data});q.value=r.text||"";q.oninput();hint.textContent=r.text?"Review your question, then tap Ask.":"No speech recognized. Try again.";q.focus()}catch(err){hint.textContent=err.message;toast(err.message,true)}finally{mic.disabled=false;chunks=[]}};
  timer=setTimeout(()=>{if(stopRecording)stopRecording(true)},40000);
  }catch(err){mic.disabled=false;if(stream)stream.getTracks().forEach(t=>t.stop());if(ctx)ctx.close().catch(()=>{});hint.textContent=err.message;toast(err.message,true)}
  });
