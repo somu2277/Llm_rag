@@ -1,0 +1,290 @@
+"""VaultSearch Advanced -- loopback-only enterprise-workflow prototype."""
+import contextlib, hmac, os, re, sqlite3, threading, time
+from pathlib import Path
+from typing import Literal
+from fastapi import FastAPI, Depends, HTTPException, Request, Response, UploadFile, File, Form
+from fastapi.responses import HTMLResponse, FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+from .database import settings,init_db,connect,audit
+from .auth import COOKIE,SESSION_TTL,identity,sign_in,sign_out,create_account,hash_password,clean_groups,GROUP_RE
+from .engine import queue_upload,process_one,accessible,acl_update,retire,safe_file
+from .parsers import MAX_BYTES
+from .retrieval import search
+from . import voice
+from .vectors import reconcile,count as vector_count
+
+class Login(BaseModel):
+    username:str=Field(min_length=3,max_length=40)
+    password:str=Field(min_length=1,max_length=128)
+class SearchBody(BaseModel):
+    question:str=Field(min_length=1,max_length=500)
+    department:str|None=Field(default=None,max_length=60)
+    document_id:int|None=Field(default=None,gt=0)
+    file_type:Literal["txt","md","pdf","docx","csv","xlsx"]|None=None
+    limit:int=Field(default=5,ge=1,le=10)
+class GroupsBody(BaseModel):
+    groups:list[str]=Field(min_length=1,max_length=50)
+class GroupBody(BaseModel):
+    name:str=Field(min_length=1,max_length=40)
+class AccountBody(GroupsBody):
+    username:str=Field(min_length=3,max_length=40)
+    password:str=Field(min_length=12,max_length=128)
+    role:Literal["admin","employee"]="employee"
+class AccountUpdate(GroupsBody):
+    role:Literal["admin","employee"]
+    active:bool=True
+class PasswordUpdate(BaseModel):
+    password:str=Field(min_length=12,max_length=128)
+class SpeakBody(BaseModel):
+    text:str=Field(min_length=1,max_length=2200)
+class FeedbackBody(BaseModel):
+    document_id:int
+    useful:bool
+
+def create_app(root=None,start_worker=True):
+    db,storage=settings(root)
+    init_db(db)
+    front=Path(__file__).resolve().parents[2]/"frontend"
+    stop=threading.Event()
+    def worker():
+        while not stop.is_set():
+            try:
+                if not process_one(db,storage):stop.wait(.5)
+            except sqlite3.Error:stop.wait(1)
+            except Exception:stop.wait(1)
+    @contextlib.asynccontextmanager
+    async def lifespan(app):
+        # Single-process development worker; resume incomplete work on restart.
+        if start_worker:
+            reconcile(db)
+            with connect(db) as conn:
+                conn.execute("UPDATE jobs SET status='queued',updated_at=CURRENT_TIMESTAMP WHERE status='running'")
+            thread=threading.Thread(target=worker,daemon=True)
+            thread.start()
+        try:yield
+        finally:
+            stop.set()
+            if start_worker:thread.join(timeout=5)
+
+    app=FastAPI(title="VaultSearch Advanced",version="0.3.0",lifespan=lifespan)
+    app.add_middleware(TrustedHostMiddleware,allowed_hosts=["localhost","127.0.0.1","testserver"])
+    app.mount("/assets",StaticFiles(directory=front),name="assets")
+
+    @app.middleware("http")
+    async def secured(request:Request,call_next):
+        peer=request.client.host if request.client else ""
+        if peer not in {"127.0.0.1","::1","testclient"}:
+            return JSONResponse({"detail":"Loopback development application only."},status_code=403)
+        if request.method not in {"GET","HEAD","OPTIONS"}:
+            origin=request.headers.get("origin")
+            if origin and origin!=f"{request.url.scheme}://{request.url.netloc}":
+                return JSONResponse({"detail":"Cross-origin request rejected."},status_code=403)
+            if request.headers.get("sec-fetch-site")=="cross-site":
+                return JSONResponse({"detail":"Cross-site request rejected."},status_code=403)
+        response=await call_next(request)
+        response.headers["Cache-Control"]="no-store"
+        response.headers["X-Content-Type-Options"]="nosniff"
+        response.headers["X-Frame-Options"]="DENY"
+        response.headers["Referrer-Policy"]="no-referrer"
+        response.headers["Content-Security-Policy"]="default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; img-src 'self' data:; media-src 'self' blob:"
+        return response
+
+    def current(request:Request):
+        person=identity(db,request.cookies.get(COOKIE))
+        if not person:raise HTTPException(401,"Sign in required.")
+        return person
+    def write(request:Request,person=Depends(current)):
+        if not hmac.compare_digest(request.headers.get("x-csrf-token",""),person["csrf"]):
+            raise HTTPException(403,"Invalid session CSRF token.")
+        return person
+    def admin(person=Depends(current)):
+        if person["role"]!="admin":raise HTTPException(403,"Administrator access required.")
+        return person
+    def admin_write(person=Depends(write)):
+        if person["role"]!="admin":raise HTTPException(403,"Administrator access required.")
+        return person
+
+    @app.get("/",response_class=HTMLResponse)
+    def home():return (front/"index.html").read_text(encoding="utf-8")
+    @app.get("/health")
+    def health():return {"status":"ok","mode":"private_local","llm":False}
+    @app.get("/ready")
+    def ready():
+        with connect(db) as conn:conn.execute("SELECT count(*) FROM chunk_fts").fetchone()
+        return {"ready":True}
+    @app.post("/api/v1/auth/login")
+    def login(body:Login,response:Response):
+        raw,status=sign_in(db,body.username,body.password)
+        if status=="locked":raise HTTPException(429,"Too many attempts. Try again in 5 minutes.")
+        if not raw:raise HTTPException(401,"Invalid username or password.")
+        response.set_cookie(COOKIE,raw,httponly=True,samesite="strict",secure=os.environ.get("VAULTSEARCH_HTTPS")=="1",max_age=SESSION_TTL,path="/")
+        return identity(db,raw)
+    @app.post("/api/v1/auth/logout")
+    def logout(request:Request,response:Response,person=Depends(write)):
+        sign_out(db,request.cookies[COOKIE],person["id"])
+        response.delete_cookie(COOKIE,path="/");return {"ok":True}
+    @app.get("/api/v1/me")
+    def me(person=Depends(current)):return person
+
+    @app.post("/api/v1/search")
+    def query(body:SearchBody,request:Request,person=Depends(write)):
+        try:result=search(db,body.question,groups=person["groups"],department=body.department,file_type=body.file_type,limit=body.limit,document_id=body.document_id)
+        except ValueError:raise HTTPException(422,"Enter a valid search question.")
+        except Exception:raise HTTPException(503,"Local vector index unavailable. Restart the application to reconcile the index.")
+        # Recheck current session and document permissions before serializing.
+        live=identity(db,request.cookies.get(COOKIE))
+        if not live:raise HTTPException(401,"Session ended.")
+        with connect(db) as conn:
+            checked=[]
+            for item in result["evidence"]:
+                d=accessible(conn,item["document_id"],live["groups"])
+                if d and d["version_number"]==item["version"]:
+                    checked.append(item)
+            result["evidence"]=checked
+            if not checked:
+                result["status"]="insufficient_evidence";result["message"]="No authorized passage supports the important query terms."
+            audit(conn,live["id"],"search",None,result["status"])
+        return result
+    @app.get("/api/v1/voice/status")
+    def voice_info(person=Depends(current)):return voice.voice_status()
+    @app.post("/api/v1/voice/transcribe")
+    async def transcribe(audio:UploadFile=File(...),person=Depends(write)):
+        from starlette.concurrency import run_in_threadpool
+        try:
+            raw=await audio.read(voice.MAX_AUDIO+1)
+            text=await run_in_threadpool(voice.transcribe,raw)
+            return {"text":text,"offline":True}
+        except ValueError as exc:raise HTTPException(422,str(exc))
+        except RuntimeError as exc:raise HTTPException(503,str(exc))
+        except Exception:raise HTTPException(503,"Local speech recognition could not initialize.")
+        finally:await audio.close()
+    @app.post("/api/v1/voice/speak")
+    def speak(body:SpeakBody,person=Depends(write)):
+        try:return Response(voice.synthesize(body.text),media_type="audio/wav",headers={"Cache-Control":"no-store"})
+        except ValueError as exc:raise HTTPException(422,str(exc))
+        except Exception:raise HTTPException(503,"Local text-to-speech voice unavailable. Check installed OS speech voices.")
+
+    @app.get("/api/v1/documents")
+    def list_docs(person=Depends(current),offset:int=0,limit:int=50):
+        if offset<0 or not 1<=limit<=100:raise HTTPException(422,"Invalid page.")
+        if not person["groups"]:return {"items":[]}
+        marks=",".join("?" for _ in person["groups"])
+        with connect(db) as conn:
+            rows=conn.execute(f"""SELECT d.id,d.title,d.department,d.source_type,v.version_number,v.source_name,v.created_at
+                FROM documents d JOIN versions v ON v.id=d.active_version_id WHERE d.state='active'
+                AND EXISTS(SELECT 1 FROM document_acl a WHERE a.document_id=d.id AND a.group_name IN ({marks}))
+                ORDER BY d.title,d.id LIMIT ? OFFSET ?""",(*person["groups"],limit,offset)).fetchall()
+            return {"items":[dict(row) for row in rows]}
+    @app.get("/api/v1/documents/{doc_id}")
+    def doc_detail(doc_id:int,person=Depends(current)):
+        with connect(db) as conn:
+            row=accessible(conn,doc_id,person["groups"])
+            if not row:raise HTTPException(404,"Document not found.")
+            excerpts=[dict(c) for c in conn.execute("SELECT locator,text FROM chunks WHERE version_id=? ORDER BY ordinal LIMIT 100",(row["active_version_id"],))]
+            audit(conn,person["id"],"preview",doc_id)
+            return {**{k:row[k] for k in ("id","title","department","version_number","source_name","created_at")},"excerpts":excerpts}
+    @app.get("/api/v1/documents/{doc_id}/download")
+    def download(doc_id:int,person=Depends(current)):
+        with connect(db) as conn:
+            row=accessible(conn,doc_id,person["groups"])
+            if not row:raise HTTPException(404,"Document not found.")
+            try:path=safe_file(storage,row["storage_name"])
+            except ValueError:raise HTTPException(404,"Original unavailable.")
+            audit(conn,person["id"],"download",doc_id)
+            return FileResponse(path,filename=row["source_name"],media_type="application/octet-stream")
+    @app.post("/api/v1/feedback")
+    def feedback(body:FeedbackBody,person=Depends(write)):
+        with connect(db) as conn:
+            if not accessible(conn,body.document_id,person["groups"]):raise HTTPException(404,"Document not found.")
+            conn.execute("INSERT INTO feedback(actor_id,document_id,useful) VALUES (?,?,?)",(person["id"],body.document_id,int(body.useful)))
+            audit(conn,person["id"],"feedback",body.document_id,"useful" if body.useful else "not_useful")
+        return {"ok":True}
+
+    @app.get("/api/v1/admin/stats")
+    def stats(person=Depends(admin)):
+        with connect(db) as conn:
+            count=lambda query:conn.execute(query).fetchone()[0]
+            return {"documents":count("SELECT count(*) FROM documents WHERE state='active'"),"vector_points":vector_count(db),"indexed_chunks":count("SELECT count(*) FROM chunk_fts"),"users":count("SELECT count(*) FROM accounts WHERE active=1"),"queued":count("SELECT count(*) FROM jobs WHERE status IN ('queued','running')"),"failed":count("SELECT count(*) FROM jobs WHERE status='failed'"),"feedback":count("SELECT count(*) FROM feedback"),"sources":[dict(r) for r in conn.execute("SELECT source_type, count(*) count FROM documents WHERE state='active' GROUP BY source_type")]}
+    @app.get("/api/v1/admin/groups")
+    def groups(person=Depends(admin)):
+        with connect(db) as conn:return {"items":[r[0] for r in conn.execute("SELECT name FROM groups ORDER BY name")]}
+    @app.post("/api/v1/admin/groups")
+    def add_group(body:GroupBody,person=Depends(admin_write)):
+        if not GROUP_RE.fullmatch(body.name):raise HTTPException(422,"Invalid group name.")
+        try:
+            with connect(db) as conn:
+                conn.execute("INSERT INTO groups VALUES (?)",(body.name,));audit(conn,person["id"],"create_group",body.name)
+        except sqlite3.IntegrityError:raise HTTPException(409,"Group already exists.")
+        return {"ok":True}
+    @app.get("/api/v1/admin/accounts")
+    def accounts(person=Depends(admin)):
+        with connect(db) as conn:
+            return {"items":[{**dict(r),"groups":[g[0] for g in conn.execute("SELECT group_name FROM account_groups WHERE account_id=? ORDER BY group_name",(r["id"],))]} for r in conn.execute("SELECT id,username,role,active,created_at FROM accounts ORDER BY id LIMIT 200")]}
+    @app.post("/api/v1/admin/accounts",status_code=201)
+    def new_account(body:AccountBody,person=Depends(admin_write)):
+        try:uid=create_account(db,body.username,body.password,body.role,body.groups,person["id"])
+        except ValueError as exc:raise HTTPException(422,str(exc))
+        except sqlite3.IntegrityError:raise HTTPException(409,"Username already exists.")
+        return {"id":uid}
+    @app.put("/api/v1/admin/accounts/{uid}")
+    def update_account(uid:int,body:AccountUpdate,person=Depends(admin_write)):
+        if uid==person["id"] and (not body.active or body.role!="admin"):raise HTTPException(409,"Cannot disable or demote your current admin account.")
+        try:
+            with connect(db) as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                if not conn.execute("SELECT id FROM accounts WHERE id=?",(uid,)).fetchone():raise HTTPException(404,"Account not found.")
+                gs=clean_groups(conn,body.groups)
+                conn.execute("UPDATE accounts SET role=?,active=? WHERE id=?",(body.role,int(body.active),uid))
+                conn.execute("DELETE FROM account_groups WHERE account_id=?",(uid,))
+                conn.executemany("INSERT INTO account_groups VALUES (?,?)",[(uid,g) for g in gs])
+                if uid!=person["id"]:conn.execute("DELETE FROM sessions WHERE account_id=?",(uid,))
+                audit(conn,person["id"],"update_account",uid)
+        except ValueError as exc:raise HTTPException(422,str(exc))
+        return {"ok":True}
+    @app.post("/api/v1/admin/accounts/{uid}/reset")
+    def reset_password(uid:int,body:PasswordUpdate,person=Depends(admin_write)):
+        hashed=hash_password(body.password)
+        with connect(db) as conn:
+            if not conn.execute("UPDATE accounts SET password_hash=? WHERE id=?",(hashed,uid)).rowcount:raise HTTPException(404,"Account not found.")
+            conn.execute("DELETE FROM sessions WHERE account_id=?",(uid,));audit(conn,person["id"],"reset_password",uid)
+        return {"ok":True}
+
+    @app.get("/api/v1/admin/documents")
+    def admin_docs(person=Depends(admin)):
+        with connect(db) as conn:
+            rows=conn.execute("""SELECT d.*,v.version_number,v.source_name,v.created_at FROM documents d LEFT JOIN versions v ON v.id=d.active_version_id ORDER BY d.id DESC LIMIT 200""").fetchall()
+            return {"items":[{**dict(row),"groups":[g[0] for g in conn.execute("SELECT group_name FROM document_acl WHERE document_id=? ORDER BY group_name",(row["id"],))],"versions":[dict(v) for v in conn.execute("SELECT version_number,source_name,created_at FROM versions WHERE document_id=? ORDER BY version_number DESC",(row["id"],))]} for row in rows]}
+    @app.post("/api/v1/admin/documents",status_code=202)
+    async def upload(file:UploadFile=File(...),title:str=Form(...),source_key:str=Form(""),department:str=Form("General"),groups:list[str]=Form(...),person=Depends(admin_write)):
+        try:
+            raw=await file.read(MAX_BYTES+1)
+            key=source_key.strip() or (file.filename or "untitled")
+            job=queue_upload(db,storage,filename=file.filename or "",data=raw,key=key,title=title,department=department,groups=groups,actor=person["id"])
+        except ValueError as exc:raise HTTPException(422,str(exc))
+        except sqlite3.IntegrityError:raise HTTPException(409,"A job for this source is already queued or running.")
+        finally:await file.close()
+        return {"job_id":job,"status":"queued"}
+    @app.put("/api/v1/admin/documents/{doc_id}/acl")
+    def set_acl(doc_id:int,body:GroupsBody,person=Depends(admin_write)):
+        try:
+            if not acl_update(db,doc_id,body.groups,person["id"]):raise HTTPException(404,"Document not found.")
+        except ValueError as exc:raise HTTPException(422,str(exc))
+        return {"ok":True}
+    @app.post("/api/v1/admin/documents/{doc_id}/retire")
+    def retire_doc(doc_id:int,person=Depends(admin_write)):
+        if not retire(db,doc_id,person["id"]):raise HTTPException(404,"Document not found.")
+        return {"ok":True}
+    @app.get("/api/v1/admin/jobs")
+    def jobs(person=Depends(admin)):
+        with connect(db) as conn:
+            return {"items":[dict(r) for r in conn.execute("SELECT id,source_key,title,source_name,source_type,status,created_at,updated_at,result_json,error FROM jobs ORDER BY id DESC LIMIT 200")]}
+    @app.get("/api/v1/admin/audit")
+    def events(person=Depends(admin),limit:int=100):
+        if not 1<=limit<=500:raise HTTPException(422,"Invalid limit.")
+        with connect(db) as conn:
+            return {"items":[dict(r) for r in conn.execute("SELECT e.id,coalesce(a.username,'system') actor,e.event,e.target,e.outcome,e.created_at FROM audit_events e LEFT JOIN accounts a ON a.id=e.actor_id ORDER BY e.id DESC LIMIT ?",(limit,))]}
+    return app
+
+app=create_app()
