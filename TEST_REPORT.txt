@@ -1,0 +1,44 @@
+test_abstention (test_advanced.AdvancedTests.test_abstention) ... ok
+test_acl_update_blocks_pending_job (test_advanced.AdvancedTests.test_acl_update_blocks_pending_job) ... ok
+test_admin_only (test_advanced.AdvancedTests.test_admin_only) ... ok
+test_auth_required (test_advanced.AdvancedTests.test_auth_required) ... ok
+test_bad_upload_failed_without_overwriting (test_advanced.AdvancedTests.test_bad_upload_failed_without_overwriting) ... invalid pdf header: b'not p'
+EOF marker not found
+EOF marker not found
+ok
+test_create_account_and_group (test_advanced.AdvancedTests.test_create_account_and_group) ... ok
+test_csrf_and_origin (test_advanced.AdvancedTests.test_csrf_and_origin) ... ok
+test_download_and_preview_acl (test_advanced.AdvancedTests.test_download_and_preview_acl) ... ok
+test_employee_search_and_citation (test_advanced.AdvancedTests.test_employee_search_and_citation) ... ok
+test_feedback_and_audit_no_query (test_advanced.AdvancedTests.test_feedback_and_audit_no_query) ... ok
+test_filter_department_type (test_advanced.AdvancedTests.test_filter_department_type) ... ok
+test_folder_source (test_advanced.AdvancedTests.test_folder_source) ... ok
+test_group_isolation (test_advanced.AdvancedTests.test_group_isolation) ... ok
+test_library_isolation (test_advanced.AdvancedTests.test_library_isolation) ... ok
+test_logout (test_advanced.AdvancedTests.test_logout) ... ok
+test_no_plain_password (test_advanced.AdvancedTests.test_no_plain_password) ... ok
+test_prevent_self_demotion (test_advanced.AdvancedTests.test_prevent_self_demotion) ... ok
+test_retire (test_advanced.AdvancedTests.test_retire) ... ok
+test_sqlite_view_source (test_advanced.AdvancedTests.test_sqlite_view_source) ... ok
+test_upload_via_http (test_advanced.AdvancedTests.test_upload_via_http) ... ok
+test_user_groups_revoke_session (test_advanced.AdvancedTests.test_user_groups_revoke_session) ... ok
+test_versions_and_duplicate (test_advanced.AdvancedTests.test_versions_and_duplicate) ... ok
+test_web_entrypoint (test_advanced.AdvancedTests.test_web_entrypoint) ... ok
+test_running_worker_publishes (test_advanced.WorkerTests.test_running_worker_publishes) ... ok
+test_local_speech_audio (test_pdf_voice.PDFVoiceTests.test_local_speech_audio) ... ok
+test_pdf_upload_and_vector_citation (test_pdf_voice.PDFVoiceTests.test_pdf_upload_and_vector_citation) ... ok
+test_real_offline_transcription (test_pdf_voice.PDFVoiceTests.test_real_offline_transcription) ... ok
+test_reconcile (test_pdf_voice.PDFVoiceTests.test_reconcile) ... ok
+test_voice_auth_and_status (test_pdf_voice.PDFVoiceTests.test_voice_auth_and_status) ... ok
+test_wav_validation (test_pdf_voice.PDFVoiceTests.test_wav_validation) ... ok
+
+----------------------------------------------------------------------
+Ran 30 tests in 40.001s
+
+OK
+Offline Vosk transcription: annual leave policy
+Additional verification:
+- Synthetic image-only PDF -> local PDFium/Tesseract OCR -> exact text, Page 1 citation: passed.
+- Actual frontend JavaScript DOM executed against a live local HTTP server: sign-in, PDF selector, cited PDF result, voice controls, dashboard vector count, and PDF upload dialog passed.
+- The local Flite TTS path produced WAV audio; Vosk transcribed the synthetic recording as "annual leave policy".
+- A physical microphone and Windows SAPI output were not available in the build environment; those device-specific checks remain for the Windows laptop.
