@@ -1,0 +1,7 @@
+Bundled offline speech recognition model:
+vosk-model-small-en-us-0.15 (unmodified)
+Copyright 2020 Alpha Cephei Inc.
+Source: https://alphacephei.com/vosk/models
+Download: https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip
+License: Apache License, Version 2.0, reproduced in Vosk-Model-Apache-2.0.txt.
+The model is a specialized speech recognition model, not a generative LLM.
