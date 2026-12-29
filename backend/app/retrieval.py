@@ -74,7 +74,7 @@ def _support(text, title, query_concepts):
     return matched == len(query_concepts) and direct >= max(1, (len(query_concepts)+1)//2)
 
 
-def search(db_path, question, *, groups, limit=5, department=None, file_type=None, document_id=None, autocorrect=True):
+def search(db_path, question, *, groups, limit=5, department=None, file_type=None, document_id=None, autocorrect=True, contextual=False):
     q = question.strip()
     if not q or len(q) > 500:
         raise ValueError("Question must contain 1–500 characters.")
@@ -136,7 +136,7 @@ def search(db_path, question, *, groups, limit=5, department=None, file_type=Non
                                   for e in evidence):
                 continue
             seen.add(key)
-            evidence.append({"text":exact,"document_id":row["document_id"],"title":row["title"],"department":row["department"],"source_type":row["source_type"],"source_name":row["source_name"],"version":row["version_number"],"locator":row["locator"],"relevance_rank":len(evidence)+1})
+            evidence.append({"text":exact,"document_id":row["document_id"],"title":row["title"],"department":row["department"],"source_type":row["source_type"],"source_name":row["source_name"],"version":row["version_number"],"locator":row["locator"],"evidence_type":"direct","relevance_rank":len(evidence)+1})
             if len(evidence)>=min(max(limit,1),10):
                 break
         if len(evidence)>=min(max(limit,1),10):
@@ -146,15 +146,16 @@ def search(db_path, question, *, groups, limit=5, department=None, file_type=Non
         revised = correct(q, [r for r in rows if r["id"] in lrank or r["id"] in vrank], concepts, STOP)
         if revised != q and len(revised) <= 500:
             retry = search(db_path, revised, groups=group_names, department=department,
-                           file_type=file_type, document_id=document_id, limit=limit, autocorrect=False)
+                           file_type=file_type, document_id=document_id, limit=limit, autocorrect=False,contextual=contextual)
             if retry["evidence"]:
                 retry["corrected_question"] = revised
                 return retry
     suggestions = related([rows[i] for i in order], query_concepts, concepts, words)
+    context_evidence=_adjacent_context(rows,evidence,query_concepts) if contextual and evidence else []
     nearby_evidence=[]
     if not evidence and semantic_active:
         nearby_evidence=_semantic_passages(q,rows,dense,limit)
-    return {"suggestions":suggestions, "status":"matched" if evidence else "insufficient_evidence","answer_type":"extractive","retrieval":"qdrant_semantic_sparse_plus_bm25" if semantic_active else "qdrant_sparse_plus_bm25","semantic_active":semantic_active,"related_evidence":nearby_evidence,"evidence":evidence,"message":"Relevant source passages. Verify context and policy exceptions." if evidence else "No passage supports all important query terms. Try a more specific search."}
+    return {"suggestions":suggestions, "status":"matched" if evidence else "insufficient_evidence","answer_type":"extractive","retrieval":"qdrant_semantic_sparse_plus_bm25" if semantic_active else "qdrant_sparse_plus_bm25","semantic_active":semantic_active,"related_evidence":nearby_evidence,"context_evidence":context_evidence,"evidence":evidence,"message":"Relevant source passages. Verify context and policy exceptions." if evidence else "No passage supports all important query terms. Try a more specific search."}
 
 def _semantic_passages(question,rows,dense,limit):
     """Contextual passages, never labeled as an exact answer or entailment."""
@@ -183,3 +184,28 @@ def _semantic_passages(question,rows,dense,limit):
             if len(results)>=min(3,limit):break
         return results
     except Exception:return []
+
+def _adjacent_context(rows,evidence,query_concepts):
+    """Collect tightly anchored neighboring source sentences for broad explanations.
+    Do not jump to another page, chunk, document, or unanchored topic."""
+    result=[];known={(x["document_id"],x["version"],x["locator"],x["text"]) for x in evidence}
+    for anchor in evidence:
+        for row in rows:
+            if row["document_id"]!=anchor["document_id"] or row["version_number"]!=anchor["version"] or row["locator"]!=anchor["locator"]:continue
+            parts=list(passages(row["text"]))
+            for i,part in enumerate(parts):
+                if part.strip()!=anchor["text"]:continue
+                for adjacent in parts[i+1:i+3]:
+                    text=adjacent.strip()
+                    key=(row["document_id"],row["version_number"],row["locator"],text)
+                    if key in known:continue
+                    # Pronoun/transition in immediately adjacent sentences, plus
+                    # same source/chunk anchor, not semantic similarity alone.
+                    linked=bool(re.match(r"^(?:It|They|This (?:method|system|process|approach|algorithm|technique|policy|feature|tool)|These|Such|For example|In addition|Additionally|However)\b",text,re.I))
+                    if not linked or len(text)<18 or len(text)>700 or text.endswith("?"):break
+                    known.add(key)
+                    result.append({"text":text,"document_id":row["document_id"],"title":row["title"],"department":row["department"],"source_type":row["source_type"],"source_name":row["source_name"],"version":row["version_number"],"locator":row["locator"],"evidence_type":"adjacent_context","anchor_key":[anchor["document_id"],anchor["version"],anchor["locator"],anchor["text"]]})
+                    if len(result)>=4:return result
+                break
+            if anchor["text"] in parts:break
+    return result

@@ -95,51 +95,66 @@ function highlighted(text,question){
  }
  p.append(document.createTextNode(text.slice(end)));return p
 }
-function answerBox(items,speechReady,question="",title="Answer"){
- const box=el("article",null,"answer-box");
- const head=el("div",null,"result-head");
- head.append(el("h2",title));
- box.append(head);
- const refs=new Map(), seen=new Set(), lines=[];
+function answerBox(items,speechReady,question="",title="Answer",composed=null){
+ const box=el("article",null,"answer-box"),head=el("div",null,"result-head");
+ head.append(el("h2",title));box.append(head);
+ const refs=new Map(),seen=new Set(),lines=[];
  for(const item of items){
-  const text=item.text.trim(),key=text.replace(/\s+/g," ").toLowerCase();
-  if(!text||seen.has(key))continue;
-  seen.add(key);
   if(!refs.has(item.document_id))refs.set(item.document_id,{item,number:refs.size+1,locations:new Set()});
-  const ref=refs.get(item.document_id);
-  ref.locations.add(item.locator);
-  lines.push(text);
-  const paragraph=highlighted(text,question);
-  const cite=el("sup",String(ref.number));
-  cite.title=item.title+" · "+item.locator;
-  cite.setAttribute("aria-label","Source "+ref.number+", "+item.locator);
-  paragraph.append(cite);
-  box.append(paragraph)
+  refs.get(item.document_id).locations.add(item.locator)
  }
- if(speechReady){
-  const read=button("Read aloud",guarded(()=>speakText(lines.join("\n"))));
-  read.prepend(icon("speaker"));head.append(read)
+ function citations(paragraph,itemsForPart){
+  const unique=new Map();
+  for(const item of itemsForPart){const ref=refs.get(item.document_id);if(!ref)continue;if(!unique.has(ref.number))unique.set(ref.number,{ref,locators:new Set()});unique.get(ref.number).locators.add(item.locator)}
+  if(!unique.size)return;
+  const cite=el("sup",[...unique.keys()].join(","));
+  cite.title=[...unique.values()].map(x=>x.ref.item.title+" · "+[...x.locators].join(", ")).join("; ");
+  cite.setAttribute("aria-label","Sources "+cite.textContent+"; "+cite.title);paragraph.append(cite)
  }
+ if(composed?.paragraphs?.length){
+  box.append(el("span",composed.mode==="related_context"?"Combined related passages":"Combined from cited document facts","composition-badge"));
+  if(composed.multiple_values)box.append(el("p","The sources report multiple relevant values. Check which source and policy applies.","warning"));
+  for(const segments of composed.paragraphs){
+   const p=el("p",null,"answer-text composed-answer");
+   let spoken="";
+   for(const segment of segments){
+    const part=highlighted(segment.text,question);
+    p.append(...Array.from(part.childNodes));
+    spoken+=segment.text;
+    citations(p,(segment.citations||[]).map(i=>items[i-1]).filter(Boolean))
+   }
+   if(spoken.trim()){lines.push(spoken.trim());box.append(p)}
+  }
+  if(composed.partial&&composed.unanswered_parts?.length){
+   const parts=el("div",null,"warning");parts.append(el("strong","Not established by the documents:"));
+   const list=el("ul");for(const q of composed.unanswered_parts)list.append(el("li",q));parts.append(list);box.append(parts)
+  }
+  const details=el("details",null,"supporting-evidence");details.append(el("summary","Show supporting passages"));
+  for(const item of items){
+   const p=highlighted(item.text,question);citations(p,[item]);
+   details.append(el("div",item.title+" · "+item.locator,"citation"),p)
+  }
+  box.append(details)
+ }else{
+  for(const item of items){
+   const text=item.text.trim(),key=text.replace(/\s+/g," ").toLowerCase();if(!text||seen.has(key))continue;
+   seen.add(key);lines.push(text);
+   const p=highlighted(text,question);citations(p,[item]);box.append(p)
+  }
+ }
+ if(speechReady){const read=button("Read aloud",guarded(()=>speakText(lines.join("\n"))));read.prepend(icon("speaker"));head.append(read)}
  const sources=el("footer",null,"sources");
  for(const {item,number,locations} of refs.values()){
-  const row=el("div",null,"source-line");
-  const info=el("div",null,"citation");
+  const row=el("div",null,"source-line"),info=el("div",null,"citation");
   info.append(el("strong",number+". "+item.title),el("span",item.source_name+" · "+[...locations].join(", ")+" · v"+item.version));
-  const tools=actions();
-  tools.setAttribute("aria-label","Feedback for "+item.title);
+  const tools=actions();tools.setAttribute("aria-label","Feedback for "+item.title);
   for(const [label,useful] of [["Useful",true],["Not useful",false]]){
-   const b=button(label,guarded(async()=>{
-    await api("/feedback",{method:"POST",json:{document_id:item.document_id,useful}});
-    tools.querySelectorAll("button").forEach(x=>x.setAttribute("aria-pressed",String(x===b)));
-    toast("Feedback saved.")
-   }));
+   const b=button(label,guarded(async()=>{await api("/feedback",{method:"POST",json:{document_id:item.document_id,useful}});tools.querySelectorAll("button").forEach(x=>x.setAttribute("aria-pressed",String(x===b)));toast("Feedback saved.")}));
    b.setAttribute("aria-pressed","false");tools.append(b)
   }
-  tools.append(button("Analyze",guarded(()=>analyzeDocument(item.document_id))));
-  row.append(info,tools);sources.append(row)
+  tools.append(button("Analyze",guarded(()=>analyzeDocument(item.document_id))));row.append(info,tools);sources.append(row)
  }
- box.append(sources);
- return {box,spoken:lines.join("\n")}
+ box.append(sources);return {box,spoken:lines.join("\n")}
 }
 async function renderSearch(){
  const session=me;
@@ -206,7 +221,7 @@ async function renderSearch(){
   submit.disabled=true;submit.replaceChildren("Finding…");reply.setAttribute("aria-busy","true");
   reply.replaceChildren();
   try{
-   const result=await api("/search",{method:"POST",json:{question,autocorrect,department:dept.value.trim()||null,file_type:type.value||null,document_id:selectedDoc,limit:5}});
+   const result=await api("/search",{method:"POST",json:{question,autocorrect,department:dept.value.trim()||null,file_type:type.value||null,document_id:selectedDoc,limit:8}});
    if(!panel.isConnected||token!==revision)return;
    let spoken=noAnswer;
    if(result.status==="insufficient_evidence"||result.evidence?.length===0){
@@ -220,12 +235,12 @@ async function renderSearch(){
      note.append(label,button("Use original wording",()=>ask(question,false)));
      reply.append(note)
     }
-    const answer=answerBox(result.evidence,vs.speech_ready,result.corrected_question||question);
+    const answer=answerBox(result.evidence,vs.speech_ready,result.corrected_question||question,"Answer",result.answer);
     reply.append(answer.box);spoken=answer.spoken
    }
    if(result.related_evidence?.length){
     const relatedContext=el("div",null,"semantic-context");
-    relatedContext.append(el("p","These passages are semantically related, but the source does not establish an exact answer to your question.","muted"),answerBox(result.related_evidence,vs.speech_ready,question,"Related source passages").box);reply.append(relatedContext)
+    relatedContext.append(el("p","These passages are semantically related, but the source does not establish an exact answer to your question.","muted"),answerBox(result.related_evidence,vs.speech_ready,question,"Related source passages",result.related_answer).box);reply.append(relatedContext)
    }
    if(result.suggestions?.length){
     const related=el("section",null,"related");

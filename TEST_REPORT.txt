@@ -48,3 +48,9 @@ v0.4 regression verification
 - Genuine local quantized MiniLM mode: all 42 tests passed, including paraphrase retrieval, restricted-document exclusion, PDF table extraction, comparison and the existing voice/security tests.
 - Frontend JavaScript executed against a live local HTTP API: semantic PDF related result, exact highlighted answer, table analysis dialog and two-document comparison all verified.
 - Production deployment not triggered by this feature branch.
+
+v0.5 coherent-answer verification
+- 51 automated tests passed with the real local embedding encoder enabled, including multi-part question retrieval, adjacent source context, compatible-clause composition, duplicate references, conflicting numeric values, table-to-sentence rendering, and restricted-document exclusion.
+- 14 focused composition/spelling regression tests passed without the semantic model.
+- Simulated hosted configuration passed authenticated HTTPS-cookie and lexical fallback answer composition.
+- Live frontend API workflow confirmed a single multi-fact paragraph with precise citations, collapsed source excerpts, and a partial-answer warning.

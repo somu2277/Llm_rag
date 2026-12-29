@@ -12,6 +12,7 @@ from .auth import COOKIE,SESSION_TTL,identity,sign_in,sign_out,create_account,ha
 from .engine import queue_upload,process_one,accessible,acl_update,retire,safe_file
 from .parsers import MAX_BYTES
 from .retrieval import search
+from .answering import retrieve_answer,compose_answer
 from . import voice
 from .vectors import reconcile,count as vector_count,semantic_index_status
 from .intelligence import pdf_tables,extractive_overview
@@ -91,7 +92,7 @@ def create_app(root=None,start_worker=True):
             stop.set()
             if start_worker:thread.join(timeout=5)
 
-    app=FastAPI(title="VaultSearch Advanced",version="0.4.0",lifespan=lifespan,
+    app=FastAPI(title="VaultSearch Advanced",version="0.5.0",lifespan=lifespan,
                 openapi_url=None if hosted else "/openapi.json")
     app.add_middleware(TrustedHostMiddleware,allowed_hosts=hosts)
     app.mount("/assets",StaticFiles(directory=front),name="assets")
@@ -163,7 +164,7 @@ def create_app(root=None,start_worker=True):
 
     @app.post("/api/v1/search")
     def query(body:SearchBody,request:Request,person=Depends(write)):
-        try:result=search(db,body.question,groups=person["groups"],department=body.department,file_type=body.file_type,limit=body.limit,document_id=body.document_id,autocorrect=body.autocorrect)
+        try:result=retrieve_answer(db,body.question,groups=person["groups"],department=body.department,file_type=body.file_type,limit=body.limit,document_id=body.document_id,autocorrect=body.autocorrect)
         except ValueError:raise HTTPException(422,"Enter a valid search question.")
         except Exception:raise HTTPException(503,"Local vector index unavailable. Restart the application to reconcile the index.")
         # Recheck current session and document permissions before serializing.
@@ -175,9 +176,17 @@ def create_app(root=None,start_worker=True):
                 return d is not None and d["version_number"]==item["version"]
             checked=[item for item in result["evidence"] if permitted(item)]
             result["suggestions"]=[s["question"] for s in result.get("suggestions",[]) if permitted(s)]
+            # Revalidate the anchor too: context is valid only beside currently authorized direct evidence.
+            direct_keys={(i["document_id"],i["version"],i["locator"],i["text"]) for i in checked if i.get("evidence_type")!="adjacent_context"}
+            checked=[i for i in checked if i.get("evidence_type")!="adjacent_context" or tuple(i.get("anchor_key",())) in direct_keys]
+            coverage=result.pop("facet_coverage",None)
+            result["answer"]=compose_answer(body.question,checked,coverage)
+            for item in checked:item.pop("anchor_key",None)
             result["evidence"]=checked
             result["related_evidence"]=[item for item in result.get("related_evidence",[]) if permitted(item)]
-            if not checked:
+            result["related_answer"]=compose_answer(body.question,result["related_evidence"])
+            if result["related_answer"]:result["related_answer"]["mode"]="related_context"
+            if not result["answer"]:
                 result.pop("corrected_question",None)
                 result["status"]="insufficient_evidence";result["message"]="No exact supporting passage. Related semantic matches are shown separately if available."
             audit(conn,live["id"],"search",None,result["status"])

@@ -1,4 +1,4 @@
-# VaultSearch PDF + Voice — v0.4
+# VaultSearch PDF + Voice — v0.5
 
 A functional, private local enterprise knowledge application, extending the tested VaultSearch v0.1 retrieval engine. No Groq, OpenAI, Ollama, generative LLM or cloud inference. An optional, locally installed non-generative embedding encoder can improve retrieval. Every answer is a deterministic extraction from an approved, locally indexed source. This is a retrieval engine, not a generative LLM/RAG chatbot.
 
@@ -139,3 +139,7 @@ The 30 automated tests include real PDF search with a stored Qdrant vector, sour
 ## v0.4 — local semantic search and smart PDF intelligence
 
 Optional semantic search setup, page/table/row citations, extractive document analysis, source highlights and side-by-side document comparison are described in [the v0.4 feature guide](docs/SEMANTIC_AND_PDF.md). This feature branch does not deploy or replace the existing hosted version.
+
+## v0.5 — coherent multi-passage answers
+
+The new [evidence-grounded answer composer](docs/ANSWER_COMPOSER.md) assembles compatible source facts into readable sentences, covers distinct subquestions, includes anchored context, and preserves precise citations. The original supporting passages remain available in an expandable section. No generative LLM is used.
