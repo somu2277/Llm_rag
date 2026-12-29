@@ -20,6 +20,7 @@ class Login(BaseModel):
     password:str=Field(min_length=1,max_length=128)
 class SearchBody(BaseModel):
     question:str=Field(min_length=1,max_length=500)
+    autocorrect:bool=True
     department:str|None=Field(default=None,max_length=60)
     document_id:int|None=Field(default=None,gt=0)
     file_type:Literal["txt","md","pdf","docx","csv","xlsx"]|None=None
@@ -158,20 +159,21 @@ def create_app(root=None,start_worker=True):
 
     @app.post("/api/v1/search")
     def query(body:SearchBody,request:Request,person=Depends(write)):
-        try:result=search(db,body.question,groups=person["groups"],department=body.department,file_type=body.file_type,limit=body.limit,document_id=body.document_id)
+        try:result=search(db,body.question,groups=person["groups"],department=body.department,file_type=body.file_type,limit=body.limit,document_id=body.document_id,autocorrect=body.autocorrect)
         except ValueError:raise HTTPException(422,"Enter a valid search question.")
         except Exception:raise HTTPException(503,"Local vector index unavailable. Restart the application to reconcile the index.")
         # Recheck current session and document permissions before serializing.
         live=identity(db,request.cookies.get(COOKIE))
         if not live:raise HTTPException(401,"Session ended.")
         with connect(db) as conn:
-            checked=[]
-            for item in result["evidence"]:
+            def permitted(item):
                 d=accessible(conn,item["document_id"],live["groups"])
-                if d and d["version_number"]==item["version"]:
-                    checked.append(item)
+                return d is not None and d["version_number"]==item["version"]
+            checked=[item for item in result["evidence"] if permitted(item)]
+            result["suggestions"]=[s["question"] for s in result.get("suggestions",[]) if permitted(s)]
             result["evidence"]=checked
             if not checked:
+                result.pop("corrected_question",None)
                 result["status"]="insufficient_evidence";result["message"]="No authorized passage supports the important query terms."
             audit(conn,live["id"],"search",None,result["status"])
         return result
