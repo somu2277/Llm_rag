@@ -1,28 +1,49 @@
 <!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#0c2634"><title>VaultSearch — Private Knowledge</title><link href="/assets/style.css" rel="stylesheet"></head>
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#fbfaf6"><title>VaultSearch · Document search</title>
+<link rel="stylesheet" href="/assets/style.css">
+</head>
 <body>
 <section id="login" class="login-shell">
-  <div class="login-hero"><div class="brand"><span class="logo">V</span><span>VaultSearch</span></div><div class="eyebrow">PRIVATE BY DESIGN</div><h1>Find your company's knowledge.<br><span>Keep it yours.</span></h1><p>Search documents and approved data sources. Every response is linked to evidence. No cloud AI or language models required.</p><div class="badges"><span>Local retrieval</span><span>Source citations</span><span>Access control</span></div></div>
-  <form id="login-form" class="login-card"><span class="tag">SECURE WORKSPACE</span><h2>Sign in</h2><p class="muted">Use your local workspace credentials.</p><label>Username<input id="login-user" required autocomplete="username" maxlength="40"></label><label>Password<input id="login-password" type="password" required autocomplete="current-password" maxlength="128"></label><button class="primary" type="submit">Enter workspace</button><p id="login-error" role="alert" class="form-error"></p><small>Demo accounts are created by the local operator CLI.</small></form>
+ <div class="scenery">
+   <div class="brand"><i data-icon="book"></i>VaultSearch</div>
+   <div class="intro"><h1>Find the passage<br>that matters.</h1><p>Search your documents by text or voice.<br>Check each answer against its source.</p></div>
+ </div>
+ <main class="login-main">
+  <form id="login-form">
+   <h2>Welcome back</h2>
+   <p>Sign in to your workspace.</p>
+   <label for="login-user">Username</label>
+   <div class="field"><i data-icon="user"></i><input id="login-user" required autocomplete="username" maxlength="40" placeholder="Enter your username" autocapitalize="none" spellcheck="false"></div>
+   <label for="login-password">Password</label>
+   <div class="field"><i data-icon="lock"></i><input id="login-password" type="password" required autocomplete="current-password" maxlength="128" placeholder="Enter your password"><button type="button" id="reveal" aria-label="Show password"><i data-icon="eye"></i></button></div>
+   <p id="login-error" role="alert" class="form-error"></p>
+   <button class="primary" type="submit">Sign in <i data-icon="arrow"></i></button>
+   <div class="notice"><i data-icon="info"></i><small>Demo accounts are created by the local operator CLI.</small></div>
+  </form>
+ </main>
 </section>
 <div id="app" class="app hidden">
-  <aside class="sidebar"><div class="brand"><span class="logo">V</span><span>VaultSearch<small>Enterprise knowledge</small></span></div><div class="nav-label">WORKSPACE</div>
-    <nav id="nav">
-      <button data-page="search" class="active"><span>⌕</span>Search</button>
-      <button data-page="library"><span>▤</span>Knowledge library</button>
-      <div class="nav-label admin-only hidden">ADMINISTRATION</div>
-      <button class="admin-only hidden" data-page="dashboard"><span>◫</span>Dashboard</button>
-      <button class="admin-only hidden" data-page="documents"><span>▧</span>Documents</button>
-      <button class="admin-only hidden" data-page="jobs"><span>◎</span>Ingestion jobs</button>
-      <button class="admin-only hidden" data-page="users"><span>♙</span>Users &amp; groups</button>
-      <button class="admin-only hidden" data-page="audit"><span>▣</span>Audit log</button>
-    </nav>
-    <div class="side-footer"><span class="status-dot"></span> Private local runtime</div>
-  </aside>
-  <div class="main-shell"><header class="topbar"><button id="menu-button" class="ghost menu" aria-label="Toggle navigation">☰</button><div><strong id="crumb">Knowledge workspace</strong><small>No external AI APIs</small></div><div class="profile"><span id="identity"></span><button class="ghost" id="logout">Sign out</button></div></header><main id="content" tabindex="-1"></main></div>
+ <button id="shade" tabindex="-1" aria-label="Close navigation"></button>
+ <aside class="sidebar" id="sidebar">
+  <div class="brand"><i data-icon="book"></i>VaultSearch<button class="menu" id="close-nav" aria-label="Close menu"><i data-icon="close"></i></button></div>
+  <nav id="nav" aria-label="Workspace">
+   <div class="nav-label">Workspace</div>
+   <button data-page="search"><i data-icon="search"></i>Search</button>
+   <button data-page="library"><i data-icon="library"></i>Library</button>
+   <div class="nav-label admin-only hidden">Administration</div>
+   <button class="admin-only hidden" data-page="dashboard"><i data-icon="grid"></i>Overview</button>
+   <button class="admin-only hidden" data-page="documents"><i data-icon="folder"></i>Documents</button>
+   <button class="admin-only hidden" data-page="jobs"><i data-icon="layers"></i>Indexing</button>
+   <button class="admin-only hidden" data-page="users"><i data-icon="users"></i>Users &amp; groups</button>
+   <button class="admin-only hidden" data-page="audit"><i data-icon="clock"></i>Audit log</button>
+  </nav>
+  <div class="profile"><span id="avatar"></span><div><strong id="identity"></strong><small id="role"></small></div><button title="Sign out" aria-label="Sign out" id="logout"><i data-icon="exit"></i></button></div>
+ </aside>
+ <div class="main-shell"><header class="topbar"><button id="menu-button" class="menu" aria-label="Toggle navigation" aria-expanded="false" aria-controls="sidebar"><i data-icon="menu"></i></button><span id="section"></span><span id="crumb"></span><button id="upload" class="admin-only hidden secondary small"><i data-icon="upload"></i>Upload PDF</button></header><main id="content" tabindex="-1"></main></div>
 </div>
-<dialog id="dialog"><div class="dialog-top"><h2 id="dialog-title"></h2><button id="dialog-close" class="ghost" aria-label="Close dialog">×</button></div><div id="dialog-body"></div></dialog>
-<div id="toast" role="status" aria-live="polite"></div>
-<script src="/assets/app.js" defer></script>
+<dialog id="dialog" aria-labelledby="dialog-title"><div class="dialog-top"><h2 id="dialog-title"></h2><button id="dialog-close" aria-label="Close dialog"><i data-icon="close"></i></button></div><div id="dialog-body"></div></dialog>
+<div id="toast" role="status"></div><script src="/assets/app.js" defer></script>
 </body></html>
