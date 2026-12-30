@@ -63,12 +63,16 @@ def create_app(root=None,start_worker=True):
     if hosted:
         # Only initialize a fresh database. Never reset existing passwords.
         password=os.environ.pop("VAULTSEARCH_ADMIN_PASSWORD","")
+        # Explicit opt-in for a disposable demo only; never affects local/private
+        # installations, existing accounts, or account creation/reset endpoints.
+        demo_bootstrap=os.environ.get("VAULTSEARCH_DEMO_SHORT_ADMIN_PASSWORD")=="1"
         with connect(db) as conn:
             empty=conn.execute("SELECT 1 FROM accounts LIMIT 1").fetchone() is None
         if empty:
-            if not 16<=len(password.strip())<=128:
-                raise RuntimeError("Set VAULTSEARCH_ADMIN_PASSWORD to a random 16-128 character secret.")
-            create_account(db,"admin",password,"admin",["employee"])
+            minimum=8 if demo_bootstrap else 16
+            if not minimum<=len(password.strip())<=128:
+                raise RuntimeError(f"Set VAULTSEARCH_ADMIN_PASSWORD to a {minimum}-128 character secret.")
+            create_account(db,"admin",password,"admin",["employee"],demo_bootstrap=demo_bootstrap)
         del password
     front=Path(__file__).resolve().parents[2]/"frontend"
     stop=threading.Event()

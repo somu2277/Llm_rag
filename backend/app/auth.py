@@ -7,8 +7,9 @@ COOKIE="vault_session"
 USER_RE=re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{2,39}$")
 GROUP_RE=re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,39}$")
 N=2**15
-def hash_password(password):
-    if not 12<=len(password)<=128: raise ValueError("Password must contain 12–128 characters.")
+def hash_password(password, *, demo_bootstrap=False):
+    minimum=8 if demo_bootstrap else 12
+    if not minimum<=len(password)<=128: raise ValueError(f"Password must contain {minimum}–128 characters.")
     salt=secrets.token_bytes(16)
     digest=hashlib.scrypt(password.encode(),salt=salt,n=N,r=8,p=1,maxmem=64*1024*1024)
     return f"scrypt${salt.hex()}${digest.hex()}"
@@ -29,9 +30,11 @@ def clean_groups(db,names):
     if not set(cleaned)<=known:raise ValueError("Unknown access group.")
     return cleaned
 
-def create_account(db_path,username,password,role,groups,actor=None):
+def create_account(db_path,username,password,role,groups,actor=None,*,demo_bootstrap=False):
     if not USER_RE.fullmatch(username) or role not in {"admin","employee"}:raise ValueError("Invalid username or role.")
-    hashed=hash_password(password)
+    if demo_bootstrap and (username!="admin" or role!="admin" or actor is not None):
+        raise ValueError("Demo bootstrap is limited to the initial administrator.")
+    hashed=hash_password(password,demo_bootstrap=demo_bootstrap)
     with connect(db_path) as db:
         gs=clean_groups(db,groups)
         cursor=db.execute("INSERT INTO accounts(username,password_hash,role) VALUES (?,?,?)",(username,hashed,role))

@@ -138,8 +138,12 @@ The 30 automated tests include real PDF search with a stored Qdrant vector, sour
 
 ## v0.4 — local semantic search and smart PDF intelligence
 
-Optional semantic search setup, page/table/row citations, extractive document analysis, source highlights and side-by-side document comparison are described in [the v0.4 feature guide](docs/SEMANTIC_AND_PDF.md). This feature branch does not deploy or replace the existing hosted version.
+Optional semantic search setup, page/table/row citations, extractive document analysis, source highlights and side-by-side document comparison are described in [the v0.4 feature guide](docs/SEMANTIC_AND_PDF.md). The hosted demo uses the model-free retrieval path unless a local semantic encoder is explicitly provisioned; the private deployment supports the optional encoder.
 
 ## v0.5 — coherent multi-passage answers
 
 The new [evidence-grounded answer composer](docs/ANSWER_COMPOSER.md) assembles compatible source facts into readable sentences, covers distinct subquestions, includes anchored context, and preserves precise citations. The original supporting passages remain available in an expandable section. No generative LLM is used.
+
+### Disposable hosted demonstration credentials
+
+A fresh Render demo normally requires a 16–128 character administrator secret supplied via `VAULTSEARCH_ADMIN_PASSWORD`. For a disposable demo with synthetic, non-confidential data only, an operator can explicitly set `VAULTSEARCH_DEMO_SHORT_ADMIN_PASSWORD=1` to permit an initial 8–128 character secret. This is not enabled by default, does not change local or private deployment password rules, and does not relax password requirements for new users or password resets. Never commit the actual credential. Before using real organizational data, remove the demo opt-in and reset the administrator password to a strong unique secret. Free Render storage is temporary and may be erased on deploy or restart.
